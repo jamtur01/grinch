@@ -34,6 +34,8 @@ const browsers = {
   // Reload Config refreshes profile data after browser or permission changes.
   personal: { name: "Google Chrome", profile: "Personal" },
   work: { name: "Google Chrome", profile: "Work" },
+  heliumWork: { name: "net.imput.helium", profile: "Work" },
+  bravePersonal: { name: "com.brave.Browser", profile: "Personal" },
   firefoxWork: { name: "org.mozilla.firefox", profile: "Work" },
 
   // `incognito: true` is the family-aware shorthand — Chromium expands to

@@ -197,18 +197,27 @@
   <p>To use separate work and personal profiles, name the profile:</p>
 <pre><code>{ match: "github.com", open: { name: "Google Chrome", profile: "Work" } },</code></pre>
   <p>Grinch supports profiles in Chromium-based browsers, including Chrome,
-    Brave, Edge, Arc, Vivaldi, and Chromium, and in Firefox-based browsers,
+    Helium, Brave, Edge, Arc, Vivaldi, and Chromium, and in Firefox-based browsers,
     including Firefox, LibreWolf, Waterfox, and Zen. <code>"Google Chrome:Work"</code>
-    is a shorter form for a literal target. For Chrome, <code>"Default"</code> and
+    is a shorter form for a literal target. For Chromium-based browsers,
+    <code>"Default"</code> and
     <code>"Profile N"</code> also identify a profile by its directory name.
     Dynamic functions returning strings don't use the <code>Name:Profile</code>
     shorthand.</p>
+  <p>Helium and Brave use the same <code>profile</code> setting. With Grinch set
+    as your default browser, these rules route links from other apps to the
+    named profiles:</p>
+<pre><code>{ match: "github.com", open: { name: "net.imput.helium", profile: "Work" } },
+{ match: "calendar.google.com", open: { name: "com.brave.Browser", profile: "Personal" } },</code></pre>
+  <p>Replace <code>Work</code> and <code>Personal</code> with your existing profile
+    names. Profiles don't need separate entries in <code>Grinch --list-browsers</code>;
+    the rule selects the profile within the browser.</p>
   <p>Grinch doesn't select profiles in other browsers, including Safari. If a target
     names a profile for one of them, whether as an object, with the
     <code>Name:Profile</code> shorthand, or in an object a function returns,
     Grinch doesn't open the link and records a profile error. Remove the
     profile or use a Chromium or Firefox browser.</p>
-  <p>If a Chrome profile can't be found, Grinch doesn't open the link rather than
+  <p>If a Chromium profile can't be found, Grinch doesn't open the link rather than
     risk the wrong profile. Check the profile name and
     <strong>Open Diagnostic Log</strong>, then choose <strong>Reload Config</strong>
     after fixing the name or the browser's profile data. To find the directory
@@ -222,7 +231,7 @@
     supported.</p>
   <details>
     <summary>How Grinch resolves browser profiles</summary>
-    <p>Chrome display names are looked up in the browser's <code>Local State</code>
+    <p>Chromium profile display names are looked up in the browser's <code>Local State</code>
       file. <code>Default</code> and <code>Profile N</code> (ASCII digits) are
       explicit directory names and need no profile-file access. Other values must
       match a display name or directory key in <code>Local State</code>. An

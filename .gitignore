@@ -9,3 +9,6 @@ docs/superpowers
 /.mcp.json
 
 .impeccable/
+/.github/agents/impeccable-*.agent.md
+/.github/hooks/impeccable.json
+/.github/skills/impeccable/

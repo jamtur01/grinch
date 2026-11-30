@@ -901,6 +901,25 @@ impl Engine {
             url_string,
         );
 
+        // The host can borrow from current, so replace the URL and reborrow in place.
+        macro_rules! rewrite_current {
+            ($rewriter:expr, $on_drop:expr) => {
+                match apply_rewrite($rewriter, &current, &rc) {
+                    RewriteOutcome::Changed(url) => {
+                        current = Cow::Owned(url);
+                        wildcard_url = None;
+                        host = if self.needs_host {
+                            quick_host(&current)
+                        } else {
+                            None
+                        };
+                    }
+                    RewriteOutcome::Unchanged => {}
+                    RewriteOutcome::Drop => return $on_drop,
+                }
+            };
+        }
+
         // Global rewrites — apply every matching one in order.
         for rw in &self.rewrites {
             if any_match(
@@ -910,19 +929,7 @@ impl Engine {
                 &rc,
                 &mut wildcard_url,
             ) {
-                match apply_rewrite(&rw.rewriter, &current, &rc) {
-                    RewriteOutcome::Changed(s) => {
-                        current = Cow::Owned(s);
-                        wildcard_url = None;
-                        host = if self.needs_host {
-                            quick_host(&current)
-                        } else {
-                            None
-                        };
-                    }
-                    RewriteOutcome::Unchanged => {}
-                    RewriteOutcome::Drop => return suppressed(),
-                }
+                rewrite_current!(&rw.rewriter, suppressed());
             }
         }
 
@@ -940,19 +947,7 @@ impl Engine {
                 continue;
             }
             if let Some(rw) = &rule.rewriter {
-                match apply_rewrite(rw, &current, &rc) {
-                    RewriteOutcome::Changed(s) => {
-                        current = Cow::Owned(s);
-                        wildcard_url = None;
-                        host = if self.needs_host {
-                            quick_host(&current)
-                        } else {
-                            None
-                        };
-                    }
-                    RewriteOutcome::Unchanged => {}
-                    RewriteOutcome::Drop => return suppressed_at(Some(idx)),
-                }
+                rewrite_current!(rw, suppressed_at(Some(idx)));
             }
             match &rule.target {
                 Target::Browser(b) => {

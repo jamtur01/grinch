@@ -2446,6 +2446,25 @@ fn url_polyfill_serialises_ipv6_round_trip() {
 }
 
 #[test]
+fn rule_rewrite_refreshes_the_next_match_after_fallthrough() {
+    for next_match in ["rewritten.example", "rewritten.example/After/*"] {
+        let engine = build_engine(&format!(
+            r#"module.exports = {{ default: null, rules: [
+                {{
+                    match: "original.example/Before/*",
+                    url: () => "https://REWRITTEN.EXAMPLE/After/next",
+                    open: () => null,
+                }},
+                {{ match: "{next_match}", open: "com.apple.Safari" }},
+            ] }};"#
+        ));
+        let (browser, url) = resolve(&engine, "https://ORIGINAL.EXAMPLE/Before/start");
+        assert_eq!(browser, "com.apple.Safari", "{next_match}");
+        assert_eq!(url, "https://REWRITTEN.EXAMPLE/After/next");
+    }
+}
+
+#[test]
 fn rewriter_chain_applies_in_order() {
     let e = build_engine(
         r#"module.exports = {

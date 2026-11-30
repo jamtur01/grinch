@@ -82,6 +82,18 @@ pub(crate) fn install_runtime_error_handler(
     unsafe { ctx.setExceptionHandler(Some(&handler)) };
 }
 
+fn install_block<F: block2::BlockFn + ?Sized>(
+    ctx: &JSContext,
+    key: &str,
+    block: &block2::Block<F>,
+) {
+    // SAFETY: An Objective-C block is an object. JSC copies it when installing it.
+    let object = unsafe { &*std::ptr::from_ref(block).cast::<AnyObject>() };
+    let key_ns = NSString::from_str(key);
+    let key_ref: &objc2_foundation::NSObject = &key_ns;
+    unsafe { ctx.setObject_forKeyedSubscript(Some(object), Some(key_ref)) };
+}
+
 pub(crate) fn install_console_callbacks(ctx: &JSContext) {
     fn install(ctx: &JSContext, key: &str, level: &'static str) {
         let block =
@@ -93,14 +105,7 @@ pub(crate) fn install_console_callbacks(ctx: &JSContext) {
                 let s = unsafe { (*msg).to_string() };
                 eprintln!("grinch [{level}]: {s}");
             });
-        let block_ref: &block2::Block<_> = &block;
-        let block_obj: &AnyObject = unsafe { &*(block_ref as *const _ as *const AnyObject) };
-        let key_ns = NSString::from_str(key);
-        let key_ref: &objc2_foundation::NSObject = &key_ns;
-        unsafe {
-            ctx.setObject_forKeyedSubscript(Some(block_obj), Some(key_ref));
-        }
-        drop(block);
+        install_block(ctx, key, &block);
     }
     install(ctx, "__grinchConsoleLog", "log");
     install(ctx, "__grinchConsoleWarn", "warn");
@@ -154,23 +159,7 @@ pub(crate) fn install_window_title_callback(ctx: &JSContext) {
         let title = frontmost_window_title(pid);
         Retained::autorelease_return(NSString::from_str(&title))
     });
-    // SAFETY: A block is an Objective-C object (NSBlock). `&Block<F>` is
-    // ABI-compatible with a block pointer, which is itself a valid `id`.
-    // JSC accepts blocks as JS-callable functions via the standard objc bridge.
-    let block_ref: &block2::Block<_> = &block;
-    let block_obj: &AnyObject = unsafe { &*(block_ref as *const _ as *const AnyObject) };
-    let key_ns = NSString::from_str("__grinchFetchWindowTitle");
-    // JSContext::setObject_forKeyedSubscript takes the key as &NSObject
-    // (NSCopying-typed historically), unlike the JSValue variant which takes
-    // &AnyObject. NSString -> NSObject deref-coerces in argument position.
-    let key_ref: &objc2_foundation::NSObject = &key_ns;
-    unsafe {
-        ctx.setObject_forKeyedSubscript(Some(block_obj), Some(key_ref));
-    }
-    // setObject_forKeyedSubscript copies the block into JSC's value table;
-    // dropping our RcBlock here is safe — JSC keeps it alive for the lifetime
-    // of the JSContext.
-    drop(block);
+    install_block(ctx, "__grinchFetchWindowTitle", &block);
 }
 
 /// Install Rust-side bridges for the `finicky.*` helpers that need access
@@ -188,14 +177,7 @@ pub(crate) fn install_finicky_callbacks(ctx: &JSContext) {
             RcBlock::with_encoding::<_, _, _, ZeroArgIdReturnEncoding>(move || -> *mut NSString {
                 Retained::autorelease_return(NSString::from_str(&body()))
             });
-        let block_ref: &block2::Block<_> = &block;
-        let block_obj: &AnyObject = unsafe { &*(block_ref as *const _ as *const AnyObject) };
-        let key_ns = NSString::from_str(key);
-        let key_ref: &objc2_foundation::NSObject = &key_ns;
-        unsafe {
-            ctx.setObject_forKeyedSubscript(Some(block_obj), Some(key_ref));
-        }
-        drop(block);
+        install_block(ctx, key, &block);
     }
 
     fn install_one_arg_string(ctx: &JSContext, key: &str, body: impl Fn(&str) -> String + 'static) {
@@ -209,14 +191,7 @@ pub(crate) fn install_finicky_callbacks(ctx: &JSContext) {
                 Retained::autorelease_return(NSString::from_str(&body(&s)))
             },
         );
-        let block_ref: &block2::Block<_> = &block;
-        let block_obj: &AnyObject = unsafe { &*(block_ref as *const _ as *const AnyObject) };
-        let key_ns = NSString::from_str(key);
-        let key_ref: &objc2_foundation::NSObject = &key_ns;
-        unsafe {
-            ctx.setObject_forKeyedSubscript(Some(block_obj), Some(key_ref));
-        }
-        drop(block);
+        install_block(ctx, key, &block);
     }
 
     install_zero_arg_string(ctx, "__grinchGetModifierKeys", || {

@@ -10,6 +10,37 @@ permissions:
   contents: read
 
 jobs:
+  pmd:
+    name: PMD copy-paste detection
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check for duplicated source
+        env:
+          PMD_VERSION: '7.30.0'
+          PMD_SHA256: 14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/pmd.zip"
+          url="https://github.com/pmd/pmd/releases/download/pmd_releases/$PMD_VERSION"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "$url/pmd-dist-$PMD_VERSION-bin.zip"
+          printf '%s  %s\n' "$PMD_SHA256" "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          pmd="$RUNNER_TEMP/pmd-bin-$PMD_VERSION/bin/pmd"
+
+          for language in rust swift; do
+            extension="$language"
+            if [[ "$language" == rust ]]; then extension=rs; fi
+            files="$RUNNER_TEMP/pmd-$language-files.txt"
+            git -c core.quotePath=false ls-files -- "*.$extension" > "$files"
+            if [[ -s "$files" ]]; then
+              "$pmd" cpd --language "$language" --minimum-tokens 125 \
+                --file-list "$files" --relativize-paths-with "$PWD"
+            fi
+          done
+
   supply-chain:
     name: Supply chain
     runs-on: ubuntu-latest

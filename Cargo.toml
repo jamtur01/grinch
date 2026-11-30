@@ -1,6 +1,6 @@
 [package]
 name = "grinch"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "MIT"
 description = "A tiny, fast macOS browser router inspired by Finicky and Finch"

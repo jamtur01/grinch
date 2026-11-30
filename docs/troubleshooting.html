@@ -183,7 +183,7 @@ rules:  1</span></code></pre>
     <a href="config.html#rules">browser target</a>, or a field Grinch doesn't
     recognise in a rule or target. The icon changes to <strong>⚠️</strong> and
     the menu shows <strong>Config warning:</strong> with the first warning.
-    Config errors, profile errors, and missing-app warnings take precedence.
+    Config errors, profile errors, and launch-target warnings take precedence.
     Each warning is printed to stderr
     and written to the diagnostic log as a <code>config_warning</code> event.
     Reloading a fixed config clears them.</p>
@@ -197,6 +197,8 @@ rules:  1</span></code></pre>
     with its bundle ID or configured path. Check the config or reinstall the
     app. The warning clears when Grinch finds that target on a later attempt or
     when a config reload succeeds. Config and profile errors take precedence.</p>
+  <p>If a route selects Grinch itself, Grinch drops the link and shows a warning.
+    Choose another app in the config and select <strong>Reload Config</strong>.</p>
   <p>At launch, Grinch quits any other running copy of itself before adding its
     menu-bar item, so only one instance runs.</p>
   <p>With <a href="config.html#options"><code>hideIcon: true</code></a>, reopen
@@ -297,7 +299,7 @@ rules:  1</span></code></pre>
   </dl>
   <p>A <code>resolve</code> event records the routing decision; it does not
     confirm the browser opened. <code>launch_error</code> events record invalid
-    URLs, missing browsers, and failures macOS reports after a launch request,
+    URLs, missing browsers, self-targeting routes, and failures macOS reports after a launch request,
     with <code>url</code>, <code>browser</code>, <code>strategy</code>, and
     <code>message</code>; native errors also include <code>errorDomain</code>
     and <code>errorCode</code>.</p>

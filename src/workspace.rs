@@ -918,6 +918,9 @@ pub(crate) fn browser_app_url(spec: &BrowserSpec) -> Option<Retained<NSURL>> {
 
 pub(crate) const BROWSER_NOT_FOUND: &str =
     "Browser not found; update your config to reference an installed browser";
+pub(crate) const BROWSER_IS_GRINCH: &str =
+    "Grinch cannot open links in itself; choose another app in your config";
+const GRINCH_BUNDLE_ID: &str = "com.grinch.browser";
 
 /// Resolve launch inputs without opening anything, recording unexpected drops.
 fn prepare_launch(
@@ -955,6 +958,17 @@ fn prepare_launch(
         return Err("Invalid URL");
     };
 
+    if spec.bundle_id.eq_ignore_ascii_case(GRINCH_BUNDLE_ID) {
+        eprintln!("grinch: {BROWSER_IS_GRINCH}");
+        diagnostics.write_event(launch_error_event(
+            url,
+            &spec.bundle_id,
+            plan.strategy(),
+            BROWSER_IS_GRINCH,
+        ));
+        return Err(BROWSER_IS_GRINCH);
+    }
+
     let Some(app_url) = browser_app_url(spec) else {
         // Suppress instead of falling back to NSWorkspace.openURL with no
         // app: when Grinch is the system default browser (the expected
@@ -981,6 +995,7 @@ fn prepare_launch(
 /// default browser. Falling back to `NSWorkspace.openURL` with no app would
 /// bounce the URL straight back to Grinch (the usual default browser) and
 /// loop forever; `prepare_launch` records the failure instead.
+/// An explicit target of Grinch also fails before requesting a launch.
 /// `on_failure` receives suppression, validation, or native launch errors. Native
 /// completions can run on a worker queue and outlive the current engine.
 pub fn open_url(
@@ -1339,6 +1354,50 @@ mod tests {
         );
         assert_eq!(rows[3]["strategy"], "open_urls");
         assert_eq!(rows[4]["strategy"], "launch_new_instance");
+    }
+
+    #[test]
+    fn launch_preflight_rejects_grinch_targets() {
+        let path = std::env::temp_dir().join(format!(
+            "grinch-self-target-{}.app",
+            objc2_foundation::NSUUID::new().UUIDString()
+        ));
+        std::fs::create_dir_all(path.join("Contents")).unwrap();
+        std::fs::write(
+            path.join("Contents/Info.plist"),
+            include_str!("../Info.plist"),
+        )
+        .unwrap();
+
+        let quoted_path = serde_json::to_string(&path).unwrap();
+        let engine = crate::engine::integration_tests::build_engine(&format!(
+            "module.exports = {{ default: 'com.grinch.browser', rules: [
+                {{ match: 'case.example', open: 'COM.GRINCH.BROWSER' }},
+                {{ match: 'path.example', open: {{ name: {quoted_path}, args: ['--test'] }} }},
+            ] }};"
+        ));
+        let diagnostics = engine.diagnostics();
+        let log_path = diagnostics.ensure_file().unwrap();
+        let mut outcomes = Vec::new();
+        for url in [
+            "https://example.com/",
+            "https://case.example/",
+            "https://path.example/",
+        ] {
+            let result = engine.resolve(url, &Opener::default(), ModifierFlags::default());
+            outcomes.push(prepare_launch(&result.url, &result.browser, diagnostics).err());
+        }
+        std::fs::remove_dir_all(path).unwrap();
+
+        assert_eq!(outcomes, [Some(BROWSER_IS_GRINCH); 3]);
+        let log = std::fs::read_to_string(log_path).unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|event| event["event"] == "launch_error"));
+        assert_eq!(events[2]["strategy"], "launch_new_instance");
     }
 
     #[test]

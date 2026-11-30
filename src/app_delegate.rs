@@ -33,9 +33,9 @@ use crate::engine::{DiagnosticLog, Engine, ModifierFlags};
 use crate::loader::{CONFIG_PATH_HINT, find_config_path, load_config};
 use crate::updater::Updater;
 use crate::workspace::{
-    BROWSER_NOT_FOUND, Opener, current_modifier_flags, ensure_accessibility_permission,
-    frontmost_opener, frontmost_opener_id, list_http_browsers, open_url, opener_from_pid,
-    opener_id_from_pid,
+    BROWSER_IS_GRINCH, BROWSER_NOT_FOUND, Opener, current_modifier_flags,
+    ensure_accessibility_permission, frontmost_opener, frontmost_opener_id, list_http_browsers,
+    open_url, opener_from_pid, opener_id_from_pid,
 };
 
 // SMAppService lives in ServiceManagement.framework; not transitively pulled
@@ -103,7 +103,7 @@ pub struct DelegateIvars {
     // LaunchServices-launched apps, so without this the user gets no signal
     // that a reload failed.
     load_error: RefCell<Option<String>>,
-    missing_app: RefCell<Option<String>>,
+    launch_target_warning: RefCell<Option<(String, String)>>,
     // Pre-built menu item for config or profile errors — hidden when neither exists.
     error_menu_item: RefCell<Option<Retained<NSMenuItem>>>,
     // Sparkle updater; None in CLI modes and in bundles without Sparkle.
@@ -567,7 +567,7 @@ impl Delegate {
                 self.mtm(),
                 |_| {},
             );
-            self.update_missing_app(target, outcome);
+            self.update_launch_target_warning(target, outcome);
         } else {
             self.refresh_status_item();
             self.refresh_error_menu_item();
@@ -597,7 +597,7 @@ impl Delegate {
             *self.ivars().engine.borrow_mut() = Some(engine);
         });
         if result.is_ok() {
-            self.ivars().missing_app.borrow_mut().take();
+            self.ivars().launch_target_warning.borrow_mut().take();
         }
         self.set_load_error(result.err());
         self.apply_check_for_updates_option();
@@ -754,14 +754,28 @@ impl Delegate {
         self.refresh_error_menu_item();
     }
 
-    pub(crate) fn update_missing_app(&self, target: &str, outcome: Result<(), &'static str>) {
-        let mut missing = self.ivars().missing_app.borrow_mut();
+    pub(crate) fn update_launch_target_warning(
+        &self,
+        target: &str,
+        outcome: Result<(), &'static str>,
+    ) {
+        let mut warning = self.ivars().launch_target_warning.borrow_mut();
         match outcome {
-            Err(BROWSER_NOT_FOUND) => *missing = Some(target.to_string()),
-            Ok(()) if missing.as_deref() == Some(target) => *missing = None,
+            Err(BROWSER_NOT_FOUND) => {
+                let message = format!(
+                    "Browser unavailable: {target}; check your config or reinstall the app"
+                );
+                *warning = Some((target.to_string(), message));
+            }
+            Err(BROWSER_IS_GRINCH) => {
+                *warning = Some((target.to_string(), BROWSER_IS_GRINCH.to_string()));
+            }
+            Ok(()) if warning.as_ref().is_some_and(|(failed, _)| failed == target) => {
+                *warning = None
+            }
             _ => return,
         }
-        drop(missing);
+        drop(warning);
         self.refresh_status_item();
         self.refresh_error_menu_item();
         self.refresh_actions_window();
@@ -825,9 +839,11 @@ impl Delegate {
                     .map(|message| format!("Profile error: {message}"))
             })
             .or_else(|| {
-                self.ivars().missing_app.borrow().as_ref().map(|target| {
-                    format!("Browser unavailable: {target}; check your config or reinstall the app")
-                })
+                self.ivars()
+                    .launch_target_warning
+                    .borrow()
+                    .as_ref()
+                    .map(|(_, message)| message.clone())
             })
             .or_else(|| {
                 self.ivars()
@@ -1335,7 +1351,7 @@ fn forward_auth_session_url(
     };
     let (target, outcome) =
         crate::session_handler::forward_through_engine(url, engine, Some(uuid), mtm);
-    delegate.update_missing_app(&target, outcome);
+    delegate.update_launch_target_warning(&target, outcome);
     if target.is_empty() {
         delegate.refresh_status_item();
         delegate.refresh_error_menu_item();

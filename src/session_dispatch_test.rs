@@ -861,13 +861,19 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
             .to_string()
             .contains("Browser unavailable")
     );
-    delegate.update_missing_app("com.grinch.test.other-browser", Ok(()));
+    delegate.update_launch_target_warning("com.grinch.test.other-browser", Ok(()));
     assert!(delegate.status_error().is_some());
-    delegate.update_missing_app("com.grinch.test.missing-browser", Err("Invalid URL"));
+    delegate.update_launch_target_warning("com.grinch.test.missing-browser", Err("Invalid URL"));
     assert!(delegate.status_error().is_some());
-    delegate.update_missing_app("com.grinch.test.missing-browser", Ok(()));
+    delegate.update_launch_target_warning("com.grinch.test.missing-browser", Ok(()));
     assert!(delegate.status_error().is_none());
     assert!(warning_item.isHidden());
+    delegate.update_launch_target_warning("com.grinch.browser", Err(workspace::BROWSER_IS_GRINCH));
+    assert!(!warning_item.isHidden());
+    assert_eq!(
+        delegate.status_error().as_deref(),
+        Some(workspace::BROWSER_IS_GRINCH)
+    );
     let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
     assert!(delegate.status_error().is_some());
     let bundle = directory.join("Removed Browser.app");

@@ -44,7 +44,7 @@ use objc2_authentication_services::{
 };
 use objc2_foundation::{
     NSArray, NSDate, NSError, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSString,
-    NSURL, NSUUID,
+    NSURL, NSUUID, NSUserActivity, NSUserActivityTypeBrowsingWeb,
 };
 
 static EVENTS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
@@ -780,6 +780,19 @@ fn verify_ordinary_startup_delivery(mtm: MainThreadMarker) {
     let second = NSURL::URLWithString(&NSString::from_str("https://second.example/")).unwrap();
     let urls = NSArray::from_retained_slice(&[first, second]);
     let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    let activity = NSUserActivity::initWithActivityType(NSUserActivity::alloc(), unsafe {
+        NSUserActivityTypeBrowsingWeb
+    });
+    let universal_url =
+        NSURL::URLWithString(&NSString::from_str("https://handoff.example/")).unwrap();
+    activity.setWebpageURL(Some(&universal_url));
+    let deliver_activity = |delegate: &app_delegate::Delegate| -> Bool {
+        unsafe {
+            msg_send![delegate, application: &*app, continueUserActivity: &*activity,
+                restorationHandler: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        }
+    };
+    assert!(deliver_activity(&delegate).as_bool());
     assert!(!directory.join("Library/Logs/Grinch").exists());
     delegate.reload_engine();
     delegate.finish_url_startup();
@@ -791,18 +804,24 @@ fn verify_ordinary_startup_delivery(mtm: MainThreadMarker) {
         .collect();
     assert_eq!(entries.len(), 1);
     let body = std::fs::read_to_string(&entries[0]).unwrap();
-    assert_eq!(body.lines().count(), 2, "{body}");
-    assert!(body.contains("https://first.example/") && body.contains("https://second.example/"));
+    assert_eq!(body.lines().count(), 3, "{body}");
+    for host in ["first.example", "second.example", "handoff.example"] {
+        assert!(body.contains(&format!("https://{host}/")), "{body}");
+    }
     for line in body.lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
         assert_eq!(event["opener"]["bundleId"], "");
         assert_eq!(event["modifiers"]["shift"], false);
     }
+    assert!(deliver_activity(&delegate).as_bool());
+    let body = std::fs::read_to_string(&entries[0]).unwrap();
+    assert_eq!(body.lines().count(), 4, "{body}");
     std::fs::write(directory.join(".grinch.js"), "module.exports = {};").unwrap();
     let failed = app_delegate::Delegate::new(mtm);
     let _: () = unsafe { msg_send![&*failed, application: &*app, openURLs: &*urls] };
     failed.reload_engine();
     failed.finish_url_startup();
+    assert!(!deliver_activity(&failed).as_bool());
     let mut messages = String::new();
     for entry in std::fs::read_dir(directory.join("Library/Logs/Grinch")).unwrap() {
         messages.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());

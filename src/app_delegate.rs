@@ -73,6 +73,12 @@ const KEY_DIRECT_OBJECT: u32 = fourcc(b"----");
 // Constant value from CarbonCore/AEDataModel.h; not exposed by objc2 yet.
 const KEY_SENDER_PID_ATTR: u32 = fourcc(b"spid");
 
+#[derive(Clone, Copy)]
+enum UrlSource {
+    AppleEvent(Option<i32>),
+    UniversalLink,
+}
+
 struct PendingUrl {
     url: String,
     opener: Opener,
@@ -152,41 +158,13 @@ define_class!(
             if count == 0 {
                 return;
             }
-            let engine_ref = self.ivars().engine.borrow();
-            // Opener and modifiers are read once per batch, not per-URL.
-            // openURLs: groups URLs from the same originating event (one
-            // click, one drop, one open-with), so they share an opener and
-            // modifier state by intent. Per-URL re-reads would also race
-            // against the user releasing the key while the batch resolves.
             let sender_pid = NSAppleEventManager::sharedAppleEventManager()
                 .currentAppleEvent()
-                .and_then(|e| sender_pid_from_event(&e));
-            let Some(engine) = engine_ref.as_ref() else {
-                if !self.ivars().startup_complete.get() {
-                    let opener = sender_pid
-                        .and_then(opener_from_pid)
-                        .unwrap_or_else(frontmost_opener);
-                    let modifiers = current_modifier_flags();
-                    for i in 0..count {
-                        if let Some(raw) = urls.objectAtIndex(i).absoluteString() {
-                            self.queue_startup_url(raw.to_string(), opener.clone(), modifiers);
-                        }
-                    }
-                }
-                return;
-            };
-            let opener = resolve_opener(engine, sender_pid);
-            let modifiers = if engine.needs_modifiers() {
-                current_modifier_flags()
-            } else {
-                ModifierFlags::default()
-            };
-            for i in 0..count {
-                let url = urls.objectAtIndex(i);
-                let Some(raw) = url.absoluteString() else { continue };
-                let raw = raw.to_string();
-                self.route_url(engine, &raw, &opener, modifiers);
-            }
+                .and_then(|event| sender_pid_from_event(&event));
+            let urls = (0..count).filter_map(|i| {
+                urls.objectAtIndex(i).absoluteString().map(|url| url.to_string())
+            });
+            self.receive_urls(urls, UrlSource::AppleEvent(sender_pid));
         }
 
         // Handoff / Universal Links entrypoint. Apple delivers
@@ -196,13 +174,6 @@ define_class!(
         // for https-callback shapes because it can ride the Universal-
         // Links infrastructure (same as web→app handoff for any
         // associated-domain-claimed URL).
-        //
-        // We check try_complete_callback first; if it returns true the
-        // session has been completed by ASWebAuthenticationSession's
-        // own completion handler and the URL should not be routed
-        // onward. Otherwise we route the webpage URL through engine.
-        // resolve like any other web click — preserving the user's
-        // routing rules for non-auth Universal Links.
         //
         // The restoration_handler block parameter is required by the
         // protocol signature but we never have anything to restore.
@@ -232,26 +203,10 @@ define_class!(
             let Some(href) = url.absoluteString() else {
                 return Bool::NO;
             };
-            let href = href.to_string();
-            if crate::session_handler::try_complete_callback(&href) {
-                return Bool::YES;
-            }
-            // Not an auth callback — route as a regular click.
-            let engine_ref = self.ivars().engine.borrow();
-            let Some(engine) = engine_ref.as_ref() else {
-                if !self.ivars().startup_complete.get() {
-                    self.queue_startup_url(href, Opener::default(), current_modifier_flags());
-                    return Bool::YES;
-                }
-                return Bool::NO;
-            };
-            let modifiers = if engine.needs_modifiers() {
-                current_modifier_flags()
-            } else {
-                ModifierFlags::default()
-            };
-            self.route_url(engine, &href, &Opener::default(), modifiers);
-            Bool::YES
+            Bool::new(self.receive_urls(
+                std::iter::once(href.to_string()),
+                UrlSource::UniversalLink,
+            ))
         }
 
         // Pre-runloop init. Runs before any URL events can arrive (the
@@ -421,37 +376,10 @@ define_class!(
                 .map(|s| s.to_string());
             let Some(raw) = raw else { return };
 
-            let engine_ref = self.ivars().engine.borrow();
-            let sender_pid = sender_pid_from_event(event);
-            let Some(engine) = engine_ref.as_ref() else {
-                if !self.ivars().startup_complete.get() {
-                    let opener = sender_pid
-                        .and_then(opener_from_pid)
-                        .unwrap_or_else(frontmost_opener);
-                    self.queue_startup_url(raw, opener, current_modifier_flags());
-                }
-                return;
-            };
-            let opener = resolve_opener(engine, sender_pid);
-            let modifiers = if engine.needs_modifiers() {
-                current_modifier_flags()
-            } else {
-                ModifierFlags::default()
-            };
-
-            // Diagnostic — gated by GRINCH_DEBUG=1 in env. Prints opener and
-            // modifier state for each resolved URL so the user can verify
-            // CGEventSourceFlagsState is actually picking up held keys.
-            if debug_enabled() {
-                eprintln!(
-                    "grinch: resolve url={raw:?} opener=(bundle={}, name={}) \
-                     modifiers={{shift:{}, option:{}, command:{}, control:{}}}",
-                    opener.bundle_id, opener.name,
-                    modifiers.shift, modifiers.option, modifiers.command, modifiers.control,
-                );
-            }
-
-            self.route_url(engine, &raw, &opener, modifiers);
+            self.receive_urls(
+                std::iter::once(raw),
+                UrlSource::AppleEvent(sender_pid_from_event(event)),
+            );
         }
 
         // Menu bar action: Reload Config.
@@ -516,12 +444,38 @@ define_class!(
 );
 
 impl Delegate {
-    fn queue_startup_url(&self, url: String, opener: Opener, modifiers: ModifierFlags) {
-        self.ivars().startup_urls.borrow_mut().push(PendingUrl {
-            url,
-            opener,
-            modifiers,
-        });
+    fn receive_urls(&self, urls: impl Iterator<Item = String>, source: UrlSource) -> bool {
+        let engine_ref = self.ivars().engine.borrow();
+        if let Some(engine) = engine_ref.as_ref() {
+            // URLs from one Apple Event share the sender and key state.
+            let (opener, modifiers) = source.capture_context(Some(engine));
+            for raw in urls {
+                self.route_url(engine, &raw, &opener, modifiers);
+            }
+            return true;
+        }
+        drop(engine_ref);
+
+        let starting = !self.ivars().startup_complete.get();
+        let mut context = None;
+        let mut handled = false;
+        for raw in urls {
+            if let UrlSource::UniversalLink = source
+                && crate::session_handler::try_complete_callback(&raw)
+            {
+                handled = true;
+            } else if starting {
+                let (opener, modifiers) =
+                    context.get_or_insert_with(|| source.capture_context(None));
+                self.ivars().startup_urls.borrow_mut().push(PendingUrl {
+                    url: raw,
+                    opener: opener.clone(),
+                    modifiers: *modifiers,
+                });
+                handled = true;
+            }
+        }
+        handled
     }
 
     pub(crate) fn finish_url_startup(&self) {
@@ -550,8 +504,8 @@ impl Delegate {
         let result = engine.resolve(&inner, opener, modifiers);
         if debug_enabled() {
             eprintln!(
-                "grinch: → browser={} args={:?} url={:?}",
-                result.browser.bundle_id, result.browser.args, result.url
+                "grinch: → browser={} args={:?} url={:?} opener={:?} modifiers={modifiers:?}",
+                result.browser.bundle_id, result.browser.args, result.url, opener.bundle_id
             );
         }
         if !result.browser.bundle_id.is_empty() {
@@ -1293,6 +1247,24 @@ fn cli_arguments(
         return Ok(Vec::new());
     }
     args.into_iter().map(|arg| arg.into_string()).collect()
+}
+
+impl UrlSource {
+    fn capture_context(self, engine: Option<&Engine>) -> (Opener, ModifierFlags) {
+        let opener = match (self, engine) {
+            (Self::AppleEvent(sender_pid), Some(engine)) => resolve_opener(engine, sender_pid),
+            (Self::AppleEvent(sender_pid), None) => sender_pid
+                .and_then(opener_from_pid)
+                .unwrap_or_else(frontmost_opener),
+            (Self::UniversalLink, _) => Opener::default(),
+        };
+        let modifiers = if engine.is_none_or(Engine::needs_modifiers) {
+            current_modifier_flags()
+        } else {
+            ModifierFlags::default()
+        };
+        (opener, modifiers)
+    }
 }
 
 fn startup_context(engine: &Engine, pending: &PendingUrl) -> (Opener, ModifierFlags) {

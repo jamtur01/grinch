@@ -302,6 +302,12 @@ fn safelink_unwraps_teams_url_with_explicit_port() {
         unwrap_safelink(wrapped).as_deref(),
         Some("https://example.com/")
     );
+    let wrapped = "https://statics.teams.cdn.office.net:443\\evergreen-assets\\safelinks\\?\
+                   url=https%3A%2F%2Fexample.com%2F";
+    assert_eq!(
+        unwrap_safelink(wrapped).as_deref(),
+        Some("https://example.com/")
+    );
 }
 
 #[test]
@@ -343,6 +349,20 @@ fn teams_launcher_unwraps_to_msteams_scheme() {
     assert_eq!(
         unwrap_teams_launcher(wrapped).as_deref(),
         Some("msteams:/l/meetup-join/19:meeting_abc")
+    );
+    let wrapped = "HTTPS:\\\\Teams.Microsoft.COM\\dl\\launcher\\launcher.html?\
+                   url=%2Fl%2Fmeetup-join%2FCase#fragment";
+    assert_eq!(
+        unwrap_teams_launcher(wrapped).as_deref(),
+        Some("msteams:/l/meetup-join/Case")
+    );
+}
+
+#[test]
+fn wildcard_normalization_preserves_case_after_a_special_scheme_backslash() {
+    assert_eq!(
+        normalize_wildcard_url(r"https://EXAMPLE.COM\Uppercase/Path").as_deref(),
+        Some(r"https://example.com\Uppercase/Path")
     );
 }
 

@@ -41,26 +41,12 @@ pub(crate) fn unwrap_safelink(url: &str) -> Option<String> {
 /// URL, or None for any other host/path so the caller treats it as a
 /// pass-through.
 pub(crate) fn unwrap_teams_launcher(url: &str) -> Option<String> {
-    let host = quick_host(url)?;
-    if host.as_ref() != "teams.microsoft.com" {
+    let authority = url_authority(url)?;
+    if !url[authority.host].eq_ignore_ascii_case("teams.microsoft.com") {
         return None;
     }
-    let query_start = url.find(['?', '#'])?;
-    if url.as_bytes()[query_start] != b'?' {
-        return None;
-    }
-    let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
-    let path_start = url
-        .get(scheme_end..query_start)?
-        .find('/')
-        .map(|rel| scheme_end + rel)
-        .unwrap_or(query_start);
-    let path = &url[path_start..query_start];
-    if !path.starts_with("/dl/launcher/launcher.html") {
-        return None;
-    }
-    let query = &url[query_start + 1..];
-    let query = query.split('#').next().unwrap_or(query);
+    let (path, query) = wrapper_path_and_query(authority.tail)?;
+    strip_wrapper_path_prefix(path, "/dl/launcher/launcher.html", authority.scheme)?;
     let encoded = find_query_param(query, "url")?;
     let decoded = percent_decode(encoded)?;
     if decoded.is_empty() {
@@ -76,7 +62,8 @@ pub(crate) fn unwrap_teams_launcher(url: &str) -> Option<String> {
 }
 
 fn unwrap_safelink_once(url: &str) -> Option<String> {
-    let host = quick_host(url)?;
+    let authority = url_authority(url)?;
+    let host = maybe_lowercase(&url[authority.host]);
 
     // Proofpoint URL Defense v3 lives at a different host
     // (`urldefense.com`, not `urldefense.proofpoint.com`) AND uses a
@@ -93,51 +80,25 @@ fn unwrap_safelink_once(url: &str) -> Option<String> {
     // urldefense.com is the public Proofpoint v3 host; urldefense.us is the
     // FedRAMP / US-government tenant that uses the identical v3 format on a
     // different domain. Both dispatch to the same decoder.
-    if host.as_ref() == "urldefense.com" || host.as_ref() == "urldefense.us" {
-        let authority = url.find("://")? + 3;
-        let path = url[authority..]
-            .find(['/', '?', '#'])
-            .map(|i| authority + i)?;
-        if url[path..].starts_with("/v3/__") {
-            return unwrap_proofpoint_v3(url);
-        }
+    if (host.as_ref() == "urldefense.com" || host.as_ref() == "urldefense.us")
+        && let Some(body) = strip_wrapper_path_prefix(authority.tail, "/v3/__", authority.scheme)
+    {
+        return unwrap_proofpoint_v3(body);
     }
 
-    let query_start = url.find(['?', '#'])?;
-    if url.as_bytes()[query_start] != b'?' {
-        return None;
-    }
-    // Path = everything between the authority and the `?`. `quick_host`
-    // strips userinfo (`user@…`) and port (`:443`) from the host, so
-    // `scheme_end + host.len()` would land mid-authority on URLs that
-    // carry either — yielding a `path` slice like `":443/v2/url"`
-    // instead of `"/v2/url"` and silently failing the Teams / Proofpoint
-    // path-prefix checks. Locate the path by scanning forward from the
-    // scheme for the first `/` that isn't part of `//`.
-    let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
-    let path_start = url
-        .get(scheme_end..query_start)?
-        .find('/')
-        .map(|rel| scheme_end + rel)
-        .unwrap_or(query_start);
-    let path = &url[path_start..query_start];
-    // Drop any URL fragment from the query — SafeLinks wrappers don't use
-    // fragments for the inner URL, but a stray `#` later in the query
-    // shouldn't pollute the param search.
-    let query = &url[query_start + 1..];
-    let query = query.split('#').next().unwrap_or(query);
-
+    let (path, query) = wrapper_path_and_query(authority.tail)?;
     let is_microsoft_safelinks = host.ends_with(".safelinks.protection.outlook.com")
         || host.as_ref() == "safelinks.protection.outlook.com";
     let is_teams_safelink = host.as_ref() == "statics.teams.cdn.office.net"
-        && path.starts_with("/evergreen-assets/safelinks/");
+        && strip_wrapper_path_prefix(path, "/evergreen-assets/safelinks/", authority.scheme)
+            .is_some();
     let is_proofpoint_v2 = [
         "urldefense.proofpoint.com",
         "urldefense.com",
         "urldefense.us",
     ]
     .contains(&host.as_ref())
-        && path.starts_with("/v2/url");
+        && strip_wrapper_path_prefix(path, "/v2/url", authority.scheme).is_some();
 
     let param = if is_microsoft_safelinks || is_teams_safelink {
         "url"
@@ -160,6 +121,22 @@ fn unwrap_safelink_once(url: &str) -> Option<String> {
     Some(decoded)
 }
 
+fn wrapper_path_and_query(tail: &str) -> Option<(&str, &str)> {
+    tail.split('#').next()?.split_once('?')
+}
+
+fn strip_wrapper_path_prefix<'a>(path: &'a str, prefix: &str, scheme: &str) -> Option<&'a str> {
+    if let Some(rest) = path.strip_prefix(prefix) {
+        return Some(rest);
+    }
+    let (head, rest) = path.split_at_checked(prefix.len())?;
+    let matches = head
+        .bytes()
+        .zip(prefix.bytes())
+        .all(|(actual, expected)| actual == expected || (actual == b'\\' && expected == b'/'));
+    (matches && is_special_scheme(scheme)).then_some(rest)
+}
+
 /// Decode a Proofpoint URL Defense v3 URL into the original target URL.
 ///
 /// v3 wraps the original URL inside a path like:
@@ -178,11 +155,9 @@ fn unwrap_safelink_once(url: &str) -> Option<String> {
 /// exhausted replacement stream, unknown run-length char) so the
 /// rewriter passes the URL through unchanged.
 ///
-fn unwrap_proofpoint_v3(url: &str) -> Option<String> {
+fn unwrap_proofpoint_v3(after_open: &str) -> Option<String> {
     // Extract `<encoded>` between `__` markers and `<b64-marker>` between
     // `__;` and the first `!`. The trailing `!![tracker]$` is opaque.
-    let body_start = url.find("/v3/__")?;
-    let after_open = &url[body_start + 6..];
     let body_end = after_open.find("__;")?;
     let encoded = &after_open[..body_end];
     let after_sep = &after_open[body_end + 3..];

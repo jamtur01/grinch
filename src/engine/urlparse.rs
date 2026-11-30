@@ -2,58 +2,28 @@
 // `use super::*;` pulls in the shared types, std imports, and the sibling
 // modules' items that `engine` re-exports via `pub(crate) use`.
 use super::*;
+use std::ops::Range;
 
 pub(crate) fn normalize_wildcard_url(url: &str) -> Option<String> {
     if !url.bytes().any(|byte| byte.is_ascii_uppercase()) {
         return None;
     }
-    let rest = if let Some(rest) = url.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        rest
-    } else {
-        url_after_scheme(url)?.strip_prefix("//")?
-    };
-    let mut uppercase = false;
-    for byte in rest.bytes() {
-        if matches!(byte, b'/' | b'?' | b'#') {
-            break;
-        }
-        if byte == b'@' {
-            uppercase = false;
-        } else if byte.is_ascii_uppercase() {
-            uppercase = true;
-        }
-    }
-    if !uppercase {
-        return None;
-    }
-    let start = url.len() - rest.len();
-    let end = url[start..]
-        .find(['/', '?', '#'])
-        .map_or(url.len(), |i| start + i);
-    let authority = &url[start..end];
-    let host_start = start + authority.rfind('@').map_or(0, |i| i + 1);
-    let host = &url[host_start..end];
-    let host_end = if host.starts_with('[') {
-        host.find(']').map_or(end, |i| host_start + i + 1)
-    } else {
-        host.find(':').map_or(end, |i| host_start + i)
-    };
-    if !url[host_start..host_end]
-        .bytes()
-        .any(|b| b.is_ascii_uppercase())
-    {
+    let host = url_authority(url)?.host;
+    if !url[host.clone()].bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
     }
     let mut normalized = url.to_string();
-    normalized[host_start..host_end].make_ascii_lowercase();
+    normalized[host].make_ascii_lowercase();
     Some(normalized)
 }
 
 /// Return the part after an absolute URI's RFC 3986 scheme.
 /// Relative inputs must never become browser command-line switches.
 pub(crate) fn url_after_scheme(url: &str) -> Option<&str> {
+    split_scheme(url).map(|(_, rest)| rest)
+}
+
+fn split_scheme(url: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = url.split_once(':')?;
     let (first, tail) = scheme.as_bytes().split_first()?;
     if !first.is_ascii_alphabetic() {
@@ -64,78 +34,78 @@ pub(crate) fn url_after_scheme(url: &str) -> Option<&str> {
             return None;
         }
     }
-    Some(rest)
+    Some((scheme, rest))
 }
 
-/// Extract hostname from a URL string without a full URL parser. Returns
-/// lowercased hostname or None. Handles fully-qualified URLs (`http(s)://`,
-/// `scheme://host`); protocol-relative `//host` forms aren't supported
-/// because LaunchServices only delivers absolute URLs to URL handlers.
-/// Bracketed IPv6 literals (`[::1]`, `[::1]:8080`) are returned with their
-/// brackets intact, which is also what `domain()` matchers compare against.
-/// Hostnames are ASCII per the URL spec, so we use `to_ascii_lowercase` —
-/// faster than the Unicode-aware `to_lowercase` and good enough.
+pub(crate) struct UrlAuthority<'a> {
+    pub(crate) host: Range<usize>,
+    pub(crate) tail: &'a str,
+    pub(crate) scheme: &'a str,
+}
+
+/// Find the host and the start of the path, query or fragment of an absolute URL.
 #[inline]
-pub(crate) fn quick_host(url: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn url_authority(url: &str) -> Option<UrlAuthority<'_>> {
     // Opaque URIs can contain nested URLs; only this URI's own scheme
     // can introduce an authority. A later `://` belongs to its payload.
-    let rest = url_after_scheme(url)?;
-    let special = || {
-        let scheme = &url[..url.len() - rest.len() - 1];
-        ["http", "https", "ftp", "file", "ws", "wss"]
-            .iter()
-            .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
+    let (scheme, rest) = if let Some(rest) = url.strip_prefix("https:") {
+        ("https", rest)
+    } else if let Some(rest) = url.strip_prefix("http:") {
+        ("http", rest)
+    } else {
+        split_scheme(url)?
     };
-    let mut s = if let Some(s) = rest.strip_prefix("//") {
+    let rest = if let Some(s) = rest.strip_prefix("//") {
         s
     } else if rest.len() >= 2
         && rest.as_bytes()[..2]
             .iter()
             .all(|b| *b == b'/' || *b == b'\\')
-        && special()
+        && is_special_scheme(scheme)
     {
         &rest[2..]
     } else {
         return None;
     };
-    if let Some(idx) = s.find(['/', '?', '#', '\\']) {
-        if s.as_bytes()[idx] != b'\\' || special() {
-            s = &s[..idx];
-        } else if let Some(idx) = s.find(['/', '?', '#']) {
-            s = &s[..idx];
+    let end = match rest.find(['/', '?', '#', '\\']) {
+        Some(index) if rest.as_bytes()[index] == b'\\' && !is_special_scheme(scheme) => {
+            rest.find(['/', '?', '#']).unwrap_or(rest.len())
         }
-    }
-    if let Some(at) = s.rfind('@') {
-        s = &s[at + 1..];
-    }
-    // IPv6 literal: keep [..] intact, strip only a trailing :port. Doing
-    // rfind(':') unconditionally would slice into the address itself
-    // (`[::1]` → `[:`).
-    if s.starts_with('[') {
-        if let Some(end) = s.find(']') {
-            let host = &s[..end + 1];
-            return if host.len() <= 2 {
-                None
-            } else {
-                Some(maybe_lowercase(host))
-            };
-        }
-        return None;
-    }
-    if let Some(colon) = s.rfind(':') {
-        s = &s[..colon];
-    }
-    if s.is_empty() {
-        None
+        Some(index) => index,
+        None => rest.len(),
+    };
+    let (authority, tail) = rest.split_at(end);
+    let host_and_port = authority.rsplit('@').next()?;
+    let host_len = if host_and_port.starts_with('[') {
+        let closing = host_and_port.find(']')?;
+        (closing > 1).then_some(closing + 1)?
     } else {
-        Some(maybe_lowercase(s))
-    }
+        host_and_port.rfind(':').unwrap_or(host_and_port.len())
+    };
+    let start = url.len() - tail.len() - host_and_port.len();
+    (host_len != 0).then_some(UrlAuthority {
+        host: start..start + host_len,
+        tail,
+        scheme,
+    })
+}
+
+pub(crate) fn is_special_scheme(scheme: &str) -> bool {
+    ["http", "https", "ftp", "file", "ws", "wss"]
+        .iter()
+        .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
+}
+
+/// Return an ASCII-lowercased hostname, keeping brackets around IPv6 literals.
+#[inline]
+pub(crate) fn quick_host(url: &str) -> Option<Cow<'_, str>> {
+    Some(maybe_lowercase(&url[url_authority(url)?.host]))
 }
 
 /// Return `s` borrowed when it has no ASCII uppercase bytes, otherwise
 /// allocate a lowercased copy. Most URLs in the wild have already-lowercase
 /// hostnames, so this skips the `String` allocation on the common path.
-fn maybe_lowercase(s: &str) -> Cow<'_, str> {
+pub(crate) fn maybe_lowercase(s: &str) -> Cow<'_, str> {
     if s.bytes().any(|b| b.is_ascii_uppercase()) {
         Cow::Owned(s.to_ascii_lowercase())
     } else {

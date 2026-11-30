@@ -1057,22 +1057,16 @@ pub fn open_url(
         }
         // Custom args (profile / incognito / new-window): pass them plus the
         // URL as the launch command line via openApplicationAtURL. This is a
-        // *launch* call, so the flags reach the browser's argv. `new_instance`
+        // *launch* call, so the flags reach the browser's argv. A fresh instance
         // is required because macOS drops `configuration.arguments` when it
         // delivers to an already-running instance — that was the bug behind
         // held-shift not routing to the Convergint profile (the URL arrived
         // via Apple Event GURL, where --profile-directory is ignored).
-        LaunchPlan::LaunchApplication {
-            args,
-            new_instance,
-            activates,
-        } => {
+        LaunchPlan::LaunchApplication { args, activates } => {
             if !activates {
                 cfg.setActivates(false);
             }
-            if new_instance {
-                cfg.setCreatesNewApplicationInstance(true);
-            }
+            cfg.setCreatesNewApplicationInstance(true);
             let args_ns: Vec<Retained<NSString>> =
                 args.iter().map(|s| NSString::from_str(s)).collect();
             let arr = NSArray::from_retained_slice(&args_ns);
@@ -1187,7 +1181,6 @@ mod tests {
             app_path: None,
             args: Vec::new(),
             open_in_background: false,
-            creates_new_instance: false,
         };
         assert!(browser_app_url(&spec).is_some());
         std::fs::remove_dir(&path).unwrap();
@@ -1328,7 +1321,6 @@ mod tests {
         );
         for args in [vec![], vec!["--test".to_string()]] {
             missing_path.args = args;
-            missing_path.creates_new_instance = !missing_path.args.is_empty();
             assert!(prepare_launch("https://example.com/", &missing_path, diagnostics).is_err());
         }
         let mut suppressed = (*result.browser).clone();

@@ -51,10 +51,6 @@ pub struct BrowserSpec {
     pub app_path: Option<String>,
     pub args: Vec<String>,
     pub open_in_background: bool,
-    /// Force LaunchServices to spawn a new application instance instead of
-    /// routing the URL into a running one. Set whenever launch arguments are
-    /// present — macOS otherwise ignores them, including the appended URL.
-    pub creates_new_instance: bool,
 }
 
 impl BrowserSpec {
@@ -71,7 +67,6 @@ impl BrowserSpec {
             app_path: None,
             args: vec![],
             open_in_background: false,
-            creates_new_instance: false,
         }
     }
 
@@ -108,14 +103,9 @@ pub enum LaunchPlan {
     /// Custom args present (a Chromium/Firefox profile, `--incognito`, or
     /// `--new-window`): launch via `openApplicationAtURL:` passing `args` (the
     /// spec's args followed by the URL) on the command line so the flags reach
-    /// the browser's argv. `new_instance` forces a fresh application instance —
-    /// required because macOS drops `configuration.arguments` when it delivers
-    /// to an already-running instance.
-    LaunchApplication {
-        args: Vec<String>,
-        new_instance: bool,
-        activates: bool,
-    },
+    /// the browser's argv. Force a fresh instance because macOS drops
+    /// `configuration.arguments` when it delivers to an already-running instance.
+    LaunchApplication { args: Vec<String>, activates: bool },
 }
 
 impl LaunchPlan {
@@ -131,11 +121,7 @@ impl LaunchPlan {
         } else {
             let mut args = spec.args.clone();
             args.push(url.to_string());
-            LaunchPlan::LaunchApplication {
-                args,
-                new_instance: spec.creates_new_instance,
-                activates,
-            }
+            LaunchPlan::LaunchApplication { args, activates }
         }
     }
 
@@ -146,13 +132,7 @@ impl LaunchPlan {
         match self {
             LaunchPlan::Suppress => "suppress",
             LaunchPlan::OpenUrls { .. } => "open_urls",
-            LaunchPlan::LaunchApplication {
-                new_instance: true, ..
-            } => "launch_new_instance",
-            LaunchPlan::LaunchApplication {
-                new_instance: false,
-                ..
-            } => "launch_application",
+            LaunchPlan::LaunchApplication { .. } => "launch_new_instance",
         }
     }
 }
@@ -161,19 +141,18 @@ impl LaunchPlan {
 mod launch_plan_tests {
     use super::*;
 
-    fn spec(bundle: &str, args: &[&str], background: bool, new_instance: bool) -> BrowserSpec {
+    fn spec(bundle: &str, args: &[&str], background: bool) -> BrowserSpec {
         BrowserSpec {
             bundle_id: bundle.to_string(),
             app_path: None,
             args: args.iter().map(|s| s.to_string()).collect(),
             open_in_background: background,
-            creates_new_instance: new_instance,
         }
     }
 
     #[test]
     fn empty_bundle_suppresses() {
-        let p = LaunchPlan::from_spec(&spec("", &[], false, false), "https://x/");
+        let p = LaunchPlan::from_spec(&spec("", &[], false), "https://x/");
         assert_eq!(p, LaunchPlan::Suppress);
         assert_eq!(p.strategy(), "suppress");
     }
@@ -181,7 +160,7 @@ mod launch_plan_tests {
     #[test]
     fn relative_urls_never_become_browser_arguments() {
         for args in [vec![], vec!["--profile-directory=Default"]] {
-            let browser = spec("com.google.Chrome", &args, false, true);
+            let browser = spec("com.google.Chrome", &args, false);
             for url in [
                 "",
                 "--incognito",
@@ -207,14 +186,14 @@ mod launch_plan_tests {
 
     #[test]
     fn no_args_uses_open_urls() {
-        let p = LaunchPlan::from_spec(&spec("com.apple.Safari", &[], false, false), "https://x/");
+        let p = LaunchPlan::from_spec(&spec("com.apple.Safari", &[], false), "https://x/");
         assert_eq!(p, LaunchPlan::OpenUrls { activates: true });
         assert_eq!(p.strategy(), "open_urls");
     }
 
     #[test]
     fn background_disables_activation() {
-        let p = LaunchPlan::from_spec(&spec("com.apple.Safari", &[], true, false), "https://x/");
+        let p = LaunchPlan::from_spec(&spec("com.apple.Safari", &[], true), "https://x/");
         assert_eq!(p, LaunchPlan::OpenUrls { activates: false });
     }
 
@@ -225,17 +204,11 @@ mod launch_plan_tests {
                 "com.google.Chrome",
                 &["--profile-directory=Profile 10"],
                 false,
-                true,
             ),
             "https://example.com/",
         );
         match p {
-            LaunchPlan::LaunchApplication {
-                args,
-                new_instance,
-                activates,
-            } => {
-                assert!(new_instance, "a profile launch must force a new instance");
+            LaunchPlan::LaunchApplication { args, activates } => {
                 assert!(activates);
                 assert_eq!(
                     args,
@@ -257,12 +230,7 @@ mod launch_plan_tests {
     #[test]
     fn profile_strategy_is_new_instance() {
         let p = LaunchPlan::from_spec(
-            &spec(
-                "com.google.Chrome",
-                &["--profile-directory=Default"],
-                false,
-                true,
-            ),
+            &spec("com.google.Chrome", &["--profile-directory=Default"], false),
             "https://x/",
         );
         assert_eq!(p.strategy(), "launch_new_instance");
@@ -271,33 +239,24 @@ mod launch_plan_tests {
     #[test]
     fn incognito_and_new_window_flags_pass_through() {
         let p = LaunchPlan::from_spec(
-            &spec(
-                "com.google.Chrome",
-                &["--incognito", "--new-window"],
-                false,
-                true,
-            ),
+            &spec("com.google.Chrome", &["--incognito", "--new-window"], false),
             "https://x/",
         );
-        let LaunchPlan::LaunchApplication {
-            args, new_instance, ..
-        } = p
-        else {
+        let LaunchPlan::LaunchApplication { args, .. } = p else {
             panic!("expected LaunchApplication");
         };
-        assert!(new_instance);
         assert!(args.iter().any(|a| a == "--incognito"));
         assert!(args.iter().any(|a| a == "--new-window"));
         assert_eq!(args.last().unwrap(), "https://x/", "URL is always last");
     }
 
     #[test]
-    fn args_without_new_instance_is_launch_application() {
+    fn arbitrary_launch_args_require_a_new_instance() {
         let p = LaunchPlan::from_spec(
-            &spec("org.mozilla.firefox", &["-P", "work"], false, false),
+            &spec("com.example.browser", &["--custom-arg"], false),
             "https://x/",
         );
-        assert_eq!(p.strategy(), "launch_application");
+        assert_eq!(p.strategy(), "launch_new_instance");
     }
 }
 

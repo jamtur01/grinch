@@ -113,6 +113,10 @@ fn resolve(engine: &Engine, url: &str) -> (String, String) {
     (res.browser.bundle_id.clone(), res.url.into_owned())
 }
 
+fn launch_strategy(result: &Resolution<'_>) -> &'static str {
+    LaunchPlan::from_spec(&result.browser, &result.url).strategy()
+}
+
 fn resolve_with(
     engine: &Engine,
     url: &str,
@@ -3163,7 +3167,6 @@ fn raw_args_force_new_instances_for_static_and_dynamic_targets() {
                     "--profile-directory=Profile 2".to_string(),
                     "https://x/".to_string(),
                 ],
-                new_instance: true,
                 activates: false,
             },
         ),
@@ -3427,7 +3430,7 @@ fn check_profile_read_failures(tmp: &std::path::Path) {
     );
     let result = engine.resolve("https://x/", &Opener::default(), ModifierFlags::default());
     assert_eq!(result.browser.args, ["--profile-directory=Profile 7"]);
-    assert!(result.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&result), "launch_new_instance");
     assert!(diagnostics.profile_error().is_none());
     // Firefox validation must refresh as well: an unknown name now reports known profiles.
     crate::firefox::resolve_profile_name("org.mozilla.firefox", "Missing", &diagnostics);
@@ -3548,7 +3551,7 @@ fn check_blocked_profile_routes(diagnostics: &Rc<DiagnosticLog>) {
         let engine = build_engine_with_diagnostics(&source, Rc::clone(diagnostics));
         let result = engine.resolve("https://x/", &Opener::default(), ModifierFlags::default());
         assert_eq!(result.browser.args, expected);
-        assert!(result.browser.creates_new_instance);
+        assert_eq!(launch_strategy(&result), "launch_new_instance");
         assert!(diagnostics.profile_error().is_none());
     }
     // Populate both failed caches after the last engine construction cleared them.
@@ -3607,7 +3610,7 @@ fn parse_browser_jsval_firefox_profile_resolves_via_p_flag() {
     let result = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
     assert_eq!(result.browser.bundle_id, "org.mozilla.firefox");
     assert_eq!(result.browser.args, ["-P", "Work"]);
-    assert!(result.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&result), "launch_new_instance");
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
@@ -3622,14 +3625,14 @@ fn parse_browser_jsval_firefox_profile_via_shorthand_string() {
     let result = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
     assert_eq!(result.browser.bundle_id, "org.mozilla.firefox");
     assert_eq!(result.browser.args, ["-P", "Work"]);
-    assert!(result.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&result), "launch_new_instance");
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
 fn parse_browser_jsval_incognito_chromium_emits_incognito_flag() {
     // `incognito: true` should append `--incognito` for Chromium-family
-    // browsers and force creates_new_instance (so Chrome's running
+    // browsers and force a fresh instance (so Chrome's running
     // instance doesn't swallow the URL via Apple Event GURL where the
     // flag would be silently ignored).
     let e = build_engine(
@@ -3644,7 +3647,7 @@ fn parse_browser_jsval_incognito_chromium_emits_incognito_flag() {
         "expected --incognito in args, got {:?}",
         res.browser.args
     );
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
@@ -3661,13 +3664,13 @@ fn parse_browser_jsval_incognito_firefox_emits_private_window_flag() {
         "expected --private-window in args, got {:?}",
         res.browser.args
     );
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
 fn parse_browser_jsval_incognito_false_emits_no_flag() {
     // `incognito: false` is identical to omitting the field — no flag
-    // appended, no creates_new_instance forced.
+    // appended, the running browser can be reused.
     let e = build_engine(
         r#"module.exports = {
                 default: { name: "com.google.Chrome", incognito: false },
@@ -3675,7 +3678,7 @@ fn parse_browser_jsval_incognito_false_emits_no_flag() {
     );
     let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
     assert!(!res.browser.args.iter().any(|a| a == "--incognito"));
-    assert!(!res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
@@ -3693,13 +3696,13 @@ fn parse_browser_jsval_incognito_safari_logs_and_passes_through() {
     assert!(res.browser.args.is_empty());
     // Safari incognito doesn't trigger the new-instance flag — there's
     // no reason to spawn a fresh helper if we can't pass a useful arg.
-    assert!(!res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
 fn parse_browser_jsval_open_in_new_window_chromium_emits_new_window_flag() {
     // `openInNewWindow: true` on Chromium adds `--new-window` and forces
-    // creates_new_instance so the flag isn't swallowed by GURL routing.
+    // a fresh instance so the flag isn't swallowed by GURL routing.
     let e = build_engine(
         r#"module.exports = {
                 default: { name: "com.google.Chrome", openInNewWindow: true },
@@ -3711,7 +3714,7 @@ fn parse_browser_jsval_open_in_new_window_chromium_emits_new_window_flag() {
         "expected --new-window in args, got {:?}",
         res.browser.args
     );
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
@@ -3729,7 +3732,7 @@ fn parse_browser_jsval_open_in_new_window_firefox_emits_new_window_flag() {
         "expected --new-window in args, got {:?}",
         res.browser.args
     );
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
@@ -3754,7 +3757,7 @@ fn parse_browser_jsval_open_in_new_window_composes_with_incognito_and_profile() 
     );
     assert!(res.browser.args.iter().any(|a| a == "--incognito"));
     assert!(res.browser.args.iter().any(|a| a == "--new-window"));
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
@@ -3769,13 +3772,13 @@ fn parse_browser_jsval_open_in_new_window_safari_logs_and_passes_through() {
     let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
     assert_eq!(res.browser.bundle_id, "com.apple.Safari");
     assert!(res.browser.args.is_empty());
-    assert!(!res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
 fn parse_browser_jsval_incognito_composes_with_profile() {
     // Both `profile:` and `incognito: true` set — args should contain
-    // both flags, and creates_new_instance stays true.
+    // both flags, and the launch still forces a fresh instance.
     let e = build_engine(
         r#"module.exports = {
                 default: { name: "com.google.Chrome",
@@ -3790,7 +3793,7 @@ fn parse_browser_jsval_incognito_composes_with_profile() {
             .iter()
             .any(|a| a.starts_with("--profile-directory="))
     );
-    assert!(res.browser.creates_new_instance);
+    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]

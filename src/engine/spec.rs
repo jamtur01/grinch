@@ -28,11 +28,6 @@ enum FlagFamily {
 /// true`) to the actual CLI arg the chosen browser expects, or `None` if
 /// the browser family doesn't support it (Safari for either; both flags
 /// rely on browsers honouring command-line flags, which Safari doesn't).
-///
-/// All of these flags need `creates_new_instance: true` for the same
-/// reason `profile:` does — without it, LaunchServices routes the URL
-/// into the existing window via Apple Events, where the flag is
-/// silently ignored.
 fn expand_flag_for_family(bundle_id: &str, flag: FlagFamily) -> Option<&'static str> {
     let chromium = crate::chromium::is_chromium(bundle_id);
     let firefox = crate::firefox::is_firefox(bundle_id);
@@ -64,11 +59,7 @@ fn expand_flag_for_family(bundle_id: &str, flag: FlagFamily) -> Option<&'static 
 ///
 /// Returns `Ok(Some(args))` on a recognised family, `Ok(None)` for an empty profile.
 /// An unresolved Chromium profile returns `Err(())`; callers must suppress
-/// the entire launch, including any other arguments on the browser spec. The
-/// caller is responsible for setting `creates_new_instance: true` when
-/// using the returned args — without that, an already-running browser
-/// instance would route the URL into its current window and ignore the
-/// profile flag.
+/// the entire launch, including any other arguments on the browser spec.
 fn expand_profile_args(
     bundle_id: &str,
     profile: &str,
@@ -152,7 +143,6 @@ pub(crate) fn parse_browser_jsval(
                         app_path: None,
                         args,
                         open_in_background: false,
-                        creates_new_instance: true,
                     };
                 }
                 return BrowserSpec::from_bundle_id(bundle_id);
@@ -216,34 +206,21 @@ pub(crate) fn parse_browser_jsval(
         };
         args = js_array_to_strings(&value, count);
     }
-    // macOS ignores launch arguments on running instances, including the URL we append.
-    let mut creates_new_instance = !args.is_empty();
 
-    // `profile` field: expand to launch args appropriate for the browser
-    // family — `--profile-directory=<dir>` for Chromium, `-P <name>` for
-    // Firefox. Forces `creates_new_instance` so an already-running
-    // browser doesn't route the URL into its current window and ignore
-    // the profile flag.
     if let Some(profile) = key(v, "profile").and_then(|p| js_to_string(&p)) {
         let Ok(profile_args) = expand_profile_args(bundle_id, &profile, diagnostics) else {
             return BrowserSpec::empty();
         };
         if let Some(profile_args) = profile_args {
             args.extend(profile_args);
-            creates_new_instance = true;
         }
     }
 
-    // `incognito: true` — append the browser-family-specific private-mode
-    // flag. Same `creates_new_instance` reasoning as `profile:`: without
-    // it, LaunchServices routes the URL into the existing window and the
-    // flag is silently ignored on Chromium and Firefox.
     if let Some(incognito) = key(v, "incognito").map(|b| unsafe { b.toBool() })
         && incognito
     {
         if let Some(flag) = expand_flag_for_family(bundle_id, FlagFamily::Incognito) {
             args.push(flag.to_string());
-            creates_new_instance = true;
         } else {
             // Fires for Safari AND for any bundle ID outside Grinch's
             // Chromium/Firefox tables (path-form specs, less-common
@@ -257,16 +234,11 @@ pub(crate) fn parse_browser_jsval(
         }
     }
 
-    // `openInNewWindow: true` — force a new top-level window in the
-    // running browser instead of opening as a tab. Distinct from
-    // `creates_new_instance` (which spawns a fresh application process,
-    // used for profile routing). Same family-flag pattern as incognito.
     if let Some(new_window) = key(v, "openInNewWindow").map(|b| unsafe { b.toBool() })
         && new_window
     {
         if let Some(flag) = expand_flag_for_family(bundle_id, FlagFamily::NewWindow) {
             args.push(flag.to_string());
-            creates_new_instance = true;
         } else {
             diagnostics.record_config_warning(&format!(
                 "ignoring `openInNewWindow: true` for {bundle_id} — \
@@ -283,7 +255,6 @@ pub(crate) fn parse_browser_jsval(
     BrowserSpec {
         args,
         open_in_background,
-        creates_new_instance,
         ..spec
     }
 }

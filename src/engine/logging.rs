@@ -401,26 +401,12 @@ impl LogWriter {
     }
 
     fn open_next_format_file(&mut self) -> std::io::Result<(std::fs::File, u64)> {
-        if let Some(parent) = self.base_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        for number in 1_u64.. {
-            let path = self.base_path.with_extension(format!("{number}.log"));
-            match std::fs::OpenOptions::new()
-                .create_new(true)
-                .append(true)
-                .open(&path)
-            {
-                Ok(file) => {
-                    self.path = path;
-                    self.pending_format_switch = false;
-                    return Ok((file, 0));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        unreachable!()
+        let paths =
+            (1_u64..=u64::MAX).map(|number| self.base_path.with_extension(format!("{number}.log")));
+        let (path, file) = self.create_unique_log(paths)?;
+        self.path = path;
+        self.pending_format_switch = false;
+        Ok((file, 0))
     }
 
     fn ensure_open(&mut self) -> std::io::Result<()> {
@@ -441,32 +427,35 @@ impl LogWriter {
     }
 
     fn open_launch_file(&mut self) -> std::io::Result<(std::fs::File, u64)> {
+        let alternatives = (1_u64..=u64::MAX).map(|number| {
+            self.base_path
+                .with_extension(format!("launch-{number}.log"))
+        });
+        let paths = std::iter::once(self.base_path.clone()).chain(alternatives);
+        let (path, file) = self.create_unique_log(paths)?;
+        self.base_path = path.clone();
+        self.path = path;
+        self.new_launch = false;
+        Ok((file, 0))
+    }
+
+    fn create_unique_log(
+        &self,
+        paths: impl Iterator<Item = std::path::PathBuf>,
+    ) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
         if let Some(parent) = self.base_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        for number in 0_u64.. {
-            let path = if number == 0 {
-                self.base_path.clone()
-            } else {
-                self.base_path
-                    .with_extension(format!("launch-{number}.log"))
-            };
-            match std::fs::OpenOptions::new()
-                .create_new(true)
-                .append(true)
-                .open(&path)
-            {
-                Ok(file) => {
-                    self.base_path = path.clone();
-                    self.path = path;
-                    self.new_launch = false;
-                    return Ok((file, 0));
-                }
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).append(true);
+        for path in paths {
+            match options.open(&path) {
+                Ok(file) => return Ok((path, file)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         }
-        unreachable!()
+        Err(std::io::Error::other("no unused diagnostic log filename"))
     }
 
     /// True when writing `extra_bytes` more would push the file past

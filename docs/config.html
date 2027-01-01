@@ -395,7 +395,7 @@ module.exports = {
     bundleId: "com.microsoft.Outlook",
     name: "Microsoft Outlook",
     path: "/Applications/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook",
-    windowTitle: "...",          <span class="c">// lazy: requires Accessibility permission</span>
+    windowTitle: "...",          <span class="c">// read on demand, requires permission</span>
   },
   modifiers: {
     shift: false, option: false, command: false, control: false,
@@ -412,12 +412,23 @@ module.exports = {
     <code>null</code>. Guard with <code>if (ctx.opener) { … }</code> or optional
     chaining (<code>ctx.opener?.bundleId</code>) in functions that read it. This
     matches Finicky v4's <code>options.opener</code>.</p>
-  <p><code>opener.windowTitle</code> is read only when a rule uses it. The first
-    read fetches the focused window title through the Accessibility API, which
-    takes about 5 ms. Configs that never read <code>windowTitle</code> pay
-    nothing. Grinch asks for Accessibility permission when it launches; until
-    you grant it in <strong>System Settings → Privacy &amp; Security →
-    Accessibility</strong>, <code>windowTitle</code> is <code>""</code>.</p>
+  <h3 id="window-title"><a class="self" href="#window-title">Window title access</a></h3>
+  <p><code>ctx.opener.windowTitle</code> reads the title of the source app's
+    focused window. Grinch requests access the first time macOS denies a
+    read, at most once per launch. Without access, the title is <code>""</code>.
+    Rules that use the app's bundle ID, name, or path still work.</p>
+  <p>On macOS 27.3 or later, open <strong>System Settings → Privacy &amp;
+    Security → System &amp; App Protection Override</strong>. Click
+    <strong>+</strong>, select <strong>Grinch</strong>, then select
+    <strong>Choose Apps</strong>. Allow only the apps whose titles your rules
+    read. For example, to route by Slack workspace, choose <strong>Slack</strong>.
+    You can select <strong>Ask First</strong> or <strong>At Any Time</strong>
+    for each app. <a href="https://support.apple.com/en-us/149699">Apple's
+    guide to app permissions</a> explains these choices.</p>
+  <p>On earlier versions, look under <strong>Privacy &amp; Security</strong>
+    for <strong>Device Control and Data Access</strong> or
+    <strong>Accessibility</strong>.</p>
+  <p>After granting access, click the link again to try the rule.</p>
 </section>
 
 <section id="globals" aria-labelledby="globals-title">

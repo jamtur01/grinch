@@ -318,7 +318,7 @@ module.exports = {
       open: browsers.work,
     },
 
-    // ctx.opener.windowTitle (lazy — needs Accessibility permission).
+    // Check the app first so only Slack links need window title access.
     {
       match: (url, ctx) =>
         ctx.opener?.bundleId === "com.tinyspeck.slackmacgap" &&

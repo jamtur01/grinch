@@ -33,9 +33,8 @@ use crate::engine::{DiagnosticLog, Engine, ModifierFlags};
 use crate::loader::{CONFIG_PATH_HINT, find_config_path, load_config};
 use crate::updater::Updater;
 use crate::workspace::{
-    BROWSER_IS_GRINCH, BROWSER_NOT_FOUND, Opener, current_modifier_flags,
-    ensure_accessibility_permission, frontmost_opener, frontmost_opener_id, list_http_browsers,
-    open_url, opener_from_pid, opener_id_from_pid,
+    BROWSER_IS_GRINCH, BROWSER_NOT_FOUND, Opener, current_modifier_flags, frontmost_opener,
+    frontmost_opener_id, list_http_browsers, open_url, opener_from_pid, opener_id_from_pid,
 };
 
 // SMAppService lives in ServiceManagement.framework; not transitively pulled
@@ -331,9 +330,8 @@ define_class!(
             // Normal app-mode startup: kill any stale duplicate instances
             // first so we don't pile up menu bar icons (see Finicky #515),
             // then load config, build the menu bar, wire SIGHUP, install the
-            // running-apps cache observer, defeat AppNap so first-click-
-            // after-idle stays fast, and ask for Accessibility once. The
-            // ASWebAuthenticationSession handler is already installed by
+            // running-apps cache observer and defeat AppNap for fast clicks
+            // after idle. The ASWebAuthenticationSession handler is installed by
             // `will_finish_launching` so SSO/OAuth popups route from the
             // earliest possible point in the launch sequence.
             crate::workspace::terminate_duplicate_instances();
@@ -345,15 +343,6 @@ define_class!(
             install_sighup_handler(self);
             crate::workspace::install_running_apps_observer();
             crate::workspace::defeat_app_nap();
-
-            if !ensure_accessibility_permission() {
-                eprintln!(
-                    "grinch: Accessibility permission not granted yet. \
-                     Rules that read opener.windowTitle (e.g. routing by Slack \
-                     workspace) will silently no-op until you allow Grinch.app \
-                     in System Settings → Privacy & Security → Accessibility."
-                );
-            }
         }
     }
 

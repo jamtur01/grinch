@@ -4250,7 +4250,7 @@ fn finicky_is_app_running_returns_boolean() {
 }
 
 #[test]
-fn fetch_window_title_bridge_is_a_function() {
+fn window_title_bridge_is_callable_and_lazy() {
     // Regression for the same _Block_signature issue that bit console:
     // without ManualBlockEncoding, JSC saw __grinchFetchWindowTitle as
     // an opaque NSBlock and the JS-side getter fell through to "".
@@ -4259,11 +4259,22 @@ fn fetch_window_title_bridge_is_a_function() {
                 default: "com.apple.Safari",
                 rules: [{
                     match: () => true,
-                    open: () => "t:" + typeof __grinchFetchWindowTitle,
+                    open: (url, ctx) => {
+                        if (!ctx.opener) return "t:" + typeof __grinchFetchWindowTitle;
+                        if (url.hostname === "title.example") return ctx.opener.windowTitle;
+                        return ctx.opener.bundleId + ":" + reads;
+                    },
                 }],
             };"#,
     );
     assert_eq!(resolve(&e, "https://x/").0, "t:function");
+    let stub =
+        NSString::from_str("let reads = 0; __grinchFetchWindowTitle = () => 'title:' + ++reads;");
+    unsafe { e.ctx.evaluateScript(Some(&stub)) }.expect("install title stub");
+    let source = opener("com.example.app", "Example");
+    let route = |url| resolve_with(&e, url, &source, ModifierFlags::default()).0;
+    assert_eq!(route("https://app.example/"), "com.example.app:0");
+    assert_eq!(route("https://title.example/"), "title:1");
 }
 
 #[test]

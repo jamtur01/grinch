@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -15,10 +15,9 @@ use objc2_app_kit::{
     NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceOpenConfiguration,
 };
 use objc2_application_services::{
-    AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement,
-    kAXTrustedCheckOptionPrompt,
+    AXError, AXIsProcessTrustedWithOptions, AXUIElement, kAXTrustedCheckOptionPrompt,
 };
-use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType, kCFBooleanTrue};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSBundle, NSError, NSNotification, NSProcessInfo, NSString, NSURL,
 };
@@ -615,48 +614,50 @@ pub fn frontmost_opener_id() -> Opener {
         .unwrap_or_default()
 }
 
-/// Check whether Grinch.app has been granted Accessibility permission, and
-/// if not, ask the system to show its standard prompt to the user. Returns
-/// the trusted state at the time of the call (which is unaffected by the
-/// prompt — granting takes effect only after the user enables it in System
-/// Settings, and Grinch sees the change only on its next AX call).
-///
-/// Safe to call at every launch. The OS only shows the prompt the first
-/// time per app per session; subsequent calls with the prompt option are
-/// no-ops if the user has already been asked. Granting is persistent.
-pub fn ensure_accessibility_permission() -> bool {
-    if unsafe { AXIsProcessTrusted() } {
-        return true;
-    }
-    // Build options = { "AXTrustedCheckOptionPrompt": kCFBooleanTrue }.
-    let key: &CFString = unsafe { kAXTrustedCheckOptionPrompt };
-    let value = unsafe { kCFBooleanTrue }.expect("kCFBooleanTrue");
-    let mut keys: [*const std::ffi::c_void; 1] = [key as *const _ as *const _];
-    let mut values: [*const std::ffi::c_void; 1] = [value as *const _ as *const _];
-    let dict = unsafe {
-        CFDictionary::new(
-            None,
-            keys.as_mut_ptr(),
-            values.as_mut_ptr(),
-            1,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    let dict = dict.expect("CFDictionary::new returned NULL");
-    unsafe { AXIsProcessTrustedWithOptions(Some(&dict)) }
+fn request_window_title_access() {
+    let prompt = unsafe { kAXTrustedCheckOptionPrompt };
+    let options = CFDictionary::from_slices(&[prompt], &[CFBoolean::new(true)]);
+    // The prompt is asynchronous. The next lookup will see any new grant.
+    unsafe { AXIsProcessTrustedWithOptions(Some(options.as_ref())) };
+    eprintln!(
+        "grinch: opener.windowTitle needs access to the source app. \
+         In System Settings → Privacy & Security, allow Grinch under System & App Protection \
+         Override (macOS 27.3 or later), Device Control and Data Access, or Accessibility."
+    );
 }
 
-/// Fetch the focused window title for a given pid via the Accessibility API.
-/// Returns an empty string on any failure (no permission, app dead, no window).
-/// First failure with permission-denied semantics emits a one-time stderr hint.
+/// Return the opener's focused window title, or an empty string if unavailable.
 pub fn frontmost_window_title(pid: i32) -> String {
-    static WARNED: AtomicBool = AtomicBool::new(false);
+    static REQUESTED: Once = Once::new();
+    window_title_with(
+        pid,
+        &REQUESTED,
+        read_window_title,
+        request_window_title_access,
+    )
+}
 
-    if pid == 0 {
+fn window_title_with(
+    pid: i32,
+    requested: &Once,
+    read: impl FnOnce(i32) -> Result<String, AXError>,
+    request: impl FnOnce(),
+) -> String {
+    if pid <= 0 {
         return String::new();
     }
+    // macOS 27.3 can allow one opener and deny another. Only cache the prompt.
+    match read(pid) {
+        Ok(title) => title,
+        Err(AXError::APIDisabled) => {
+            requested.call_once(request);
+            String::new()
+        }
+        Err(_) => String::new(),
+    }
+}
 
+fn read_window_title(pid: i32) -> Result<String, AXError> {
     // SAFETY: AXUIElement::new_application is documented to handle invalid
     // pids by returning a valid element that fails subsequent calls.
     let app = unsafe { AXUIElement::new_application(pid) };
@@ -664,41 +665,20 @@ pub fn frontmost_window_title(pid: i32) -> String {
     let focused_attr = CFString::from_str("AXFocusedWindow");
     let title_attr = CFString::from_str("AXTitle");
 
-    let window = match copy_attribute(&app, &focused_attr) {
-        Ok(v) => v,
-        Err(err) => {
-            if (err == AXError::APIDisabled || err == AXError::NotImplemented)
-                && !WARNED.swap(true, Ordering::Relaxed)
-            {
-                eprintln!(
-                    "grinch: opener.windowTitle requires Accessibility permission. \
-                     Grant it in System Settings → Privacy & Security → Accessibility, \
-                     then add Grinch.app to the list."
-                );
-            }
-            return String::new();
-        }
-    };
+    let window = copy_attribute(&app, &focused_attr)?;
 
     // AXFocusedWindow is documented to return an AXUIElement, but a misbehaving
     // app's AX implementation can hand us back any CFType. Downcast checks
-    // CFGetTypeID first; on mismatch we return "" rather than transmuting and
-    // walking off into UB.
-    let Ok(window_ax) = window.downcast::<AXUIElement>() else {
-        return String::new();
-    };
-
-    let title = match copy_attribute(&window_ax, &title_attr) {
-        Ok(v) => v,
-        Err(_) => return String::new(),
-    };
+    // CFGetTypeID before treating the result as a window.
+    let window_ax = window
+        .downcast::<AXUIElement>()
+        .map_err(|_| AXError::Failure)?;
+    let title = copy_attribute(&window_ax, &title_attr)?;
 
     // Same defensive downcast for AXTitle. Some apps return localized
     // CFAttributedString; we only handle plain CFString.
-    let Ok(cf_str) = title.downcast::<CFString>() else {
-        return String::new();
-    };
-    cf_str.to_string()
+    let cf_str = title.downcast::<CFString>().map_err(|_| AXError::Failure)?;
+    Ok(cf_str.to_string())
 }
 
 /// Wrapper around AXUIElementCopyAttributeValue that returns Result.
@@ -1339,6 +1319,24 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert!(events.iter().all(|event| event["event"] == "launch_error"));
         assert_eq!(events[2]["strategy"], "launch_new_instance");
+    }
+
+    #[test]
+    fn window_title_requests_access_only_on_first_denial() {
+        let requested = Once::new();
+        let prompts = std::cell::Cell::new(0);
+        let prompt = || prompts.set(prompts.get() + 1);
+        let lookup = |pid, result| window_title_with(pid, &requested, |_| result, prompt);
+
+        assert_eq!(lookup(0, Err(AXError::APIDisabled)), "");
+        assert_eq!(lookup(42, Err(AXError::NotImplemented)), "");
+        assert_eq!(lookup(42, Ok("Work".into())), "Work");
+        assert_eq!(prompts.get(), 0);
+
+        assert_eq!(lookup(43, Err(AXError::APIDisabled)), "");
+        assert_eq!(lookup(43, Err(AXError::APIDisabled)), "");
+        assert_eq!(prompts.get(), 1);
+        assert_eq!(lookup(43, Ok("Personal".into())), "Personal");
     }
 
     #[test]

@@ -36,7 +36,7 @@ jobs:
             files="$RUNNER_TEMP/pmd-$language-files.txt"
             git -c core.quotePath=false ls-files -- "*.$extension" > "$files"
             if [[ -s "$files" ]]; then
-              "$pmd" cpd --language "$language" --minimum-tokens 125 \
+              "$pmd" cpd --language "$language" --minimum-tokens 50 \
                 --file-list "$files" --relativize-paths-with "$PWD"
             fi
           done

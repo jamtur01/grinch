@@ -1108,7 +1108,7 @@ static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// file on first write, so HOME must still point at the test tmpdir
 /// when resolves happen — hence holding the lock around the whole
 /// engine-and-resolves block, not just the construction call.
-fn with_home<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_home<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
     let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prev = std::env::var_os("HOME");
     unsafe {

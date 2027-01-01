@@ -1117,25 +1117,14 @@ fn launch_completion_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::integration_tests::{read_log_events, run_in_child};
 
     #[test]
     fn removed_cached_app_bundle_is_not_returned() {
-        const CHILD: &str = "GRINCH_STALE_APP_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "workspace::tests::removed_cached_app_bundle_is_not_returned",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if run_in_child(
+            "workspace::tests::removed_cached_app_bundle_is_not_returned",
+            "GRINCH_STALE_APP_TEST_CHILD",
+        ) {
             return;
         }
         let id = format!("com.grinch.test.removed-{}", std::process::id());
@@ -1247,11 +1236,7 @@ mod tests {
             .join()
             .unwrap();
         }
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let rows = read_log_events(&path);
         assert_eq!(
             rows.len(),
             2,
@@ -1298,11 +1283,7 @@ mod tests {
         let mut suppressed = (*result.browser).clone();
         suppressed.bundle_id.clear();
         assert!(prepare_launch("https://example.com/", &suppressed, diagnostics).is_err());
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let rows = read_log_events(&path);
         assert_eq!(rows.len(), 5);
         assert!(rows.iter().all(|row| row["event"] == "launch_error"));
         assert_eq!(rows[0]["strategy"], "suppress");
@@ -1354,11 +1335,7 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
 
         assert_eq!(outcomes, [Some(BROWSER_IS_GRINCH); 3]);
-        let log = std::fs::read_to_string(log_path).unwrap();
-        let events: Vec<serde_json::Value> = log
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let events = read_log_events(&log_path);
         assert_eq!(events.len(), 3);
         assert!(events.iter().all(|event| event["event"] == "launch_error"));
         assert_eq!(events[2]["strategy"], "launch_new_instance");

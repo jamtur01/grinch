@@ -16,13 +16,13 @@ path = "src/session_dispatch_test.rs"
 harness = false
 
 [dependencies]
-objc2 = "0.6.4"
+objc2 = "0.6.5"
 block2 = "0.6.2"
-regex = "1.12.3"
-libc = "0.2.175"
+regex = "1.13.2"
+libc = "0.2.192"
 objc2-core-services = "0.3.2"
 dispatch2 = "0.3.1"
-serde_json = "1.0.149"
+serde_json = "1.0.158"
 objc2-application-services = { version = "0.3.2", features = ["AXUIElement", "AXError", "libc"] }
 objc2-core-foundation = { version = "0.3.2", features = ["CFString", "CFBase", "CFDictionary", "CFNumber"] }
 # AuthenticationServices: ASWebAuthenticationSessionWebBrowserSessionManager

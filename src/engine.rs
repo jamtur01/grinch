@@ -888,18 +888,7 @@ impl Engine {
         } else {
             None
         };
-        let rc = ResolveCtx::new(
-            &self.ctx,
-            &self.rewrite_result_helper,
-            &self.make_ctx_helper,
-            &self.url_ctor,
-            &self.opener_str_cache,
-            &self.js_true,
-            &self.js_false,
-            opener,
-            modifiers,
-            url_string,
-        );
+        let rc = ResolveCtx::new(self, opener, modifiers, url_string);
 
         // The host can borrow from current, so replace the URL and reborrow in place.
         macro_rules! rewrite_current {
@@ -1137,18 +1126,7 @@ fn suppressed_at(matched_rule: Option<usize>) -> Resolution<'static> {
 // MARK: - Resolve context (per-call)
 
 struct ResolveCtx<'a> {
-    ctx: &'a JSContext,
-    rewrite_result_helper: &'a JSValue,
-    make_ctx_helper: &'a JSValue,
-    url_ctor: &'a JSValue,
-    /// Cached opener-field JSValues (bundleId/name/path → cached
-    /// `Retained<JSValue>`). Lives on Engine; we only borrow it.
-    opener_str_cache: &'a RefCell<std::collections::HashMap<String, Retained<JSValue>>>,
-    /// Pre-built `true` / `false` JSValues borrowed from Engine. Reused for
-    /// every modifier flag in `build_ctx_object` so we never pay the
-    /// `js_bool` JSC bridge cost on the slow path.
-    js_true: &'a Retained<JSValue>,
-    js_false: &'a Retained<JSValue>,
+    engine: &'a Engine,
     opener: &'a Opener,
     modifiers: ModifierFlags,
     /// Per-resolve cache for `running()` matchers. Holds an `Arc` snapshot
@@ -1180,27 +1158,14 @@ struct ResolveCtx<'a> {
 }
 
 impl<'a> ResolveCtx<'a> {
-    #[allow(clippy::too_many_arguments)]
     fn new(
-        ctx: &'a JSContext,
-        rewrite_result_helper: &'a JSValue,
-        make_ctx_helper: &'a JSValue,
-        url_ctor: &'a JSValue,
-        opener_str_cache: &'a RefCell<std::collections::HashMap<String, Retained<JSValue>>>,
-        js_true: &'a Retained<JSValue>,
-        js_false: &'a Retained<JSValue>,
+        engine: &'a Engine,
         opener: &'a Opener,
         modifiers: ModifierFlags,
         original_url: &'a str,
     ) -> Self {
         Self {
-            ctx,
-            rewrite_result_helper,
-            make_ctx_helper,
-            url_ctor,
-            opener_str_cache,
-            js_true,
-            js_false,
+            engine,
             opener,
             modifiers,
             running_cache: RefCell::new(None),
@@ -1229,16 +1194,7 @@ impl<'a> ResolveCtx<'a> {
         if let Some(c) = self.cached_ctx.borrow().as_ref() {
             return Some(c.clone());
         }
-        let v = build_ctx_object(
-            self.ctx,
-            self.make_ctx_helper,
-            self.opener_str_cache,
-            self.js_true,
-            self.js_false,
-            self.original_url,
-            self.opener,
-            self.modifiers,
-        )?;
+        let v = build_ctx_object(self.engine, self.original_url, self.opener, self.modifiers)?;
         *self.cached_ctx.borrow_mut() = Some(v.clone());
         Some(v)
     }
@@ -1260,8 +1216,8 @@ impl<'a> ResolveCtx<'a> {
             .cached_ctx
             .borrow()
             .is_none()
-            .then_some(&**self.js_true);
-        let v = build_url_instance(self.url_ctor, self.ctx, url, reset_opener)?;
+            .then_some(&*self.engine.js_true);
+        let v = build_url_instance(&self.engine.url_ctor, &self.engine.ctx, url, reset_opener)?;
         *self.cached_url_instance.borrow_mut() = Some((Box::from(url), v.clone()));
         Some(v)
     }
@@ -1272,31 +1228,27 @@ impl<'a> ResolveCtx<'a> {
     /// Returns None if the prelude is broken — callers treat that as a fn that
     /// doesn't match (rather than panicking).
     fn fn_args(&self, url: &str, needs_ctx: bool) -> Option<Retained<NSArray>> {
-        if needs_ctx {
-            if let Some((cached_url, args)) = self.fn_args_cache_full.borrow().as_ref()
-                && cached_url.as_ref() == url
-            {
-                return Some(args.clone());
-            }
-            let url_instance = self.url_instance(url)?;
-            let ctx_val = self.ctx_object()?;
-            let url_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(url_instance) };
-            let ctx_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(ctx_val) };
-            let args = NSArray::from_retained_slice(&[url_obj, ctx_obj]);
-            *self.fn_args_cache_full.borrow_mut() = Some((Box::from(url), args.clone()));
-            Some(args)
+        let cache = if needs_ctx {
+            &self.fn_args_cache_full
         } else {
-            if let Some((cached_url, args)) = self.fn_args_cache_url_only.borrow().as_ref()
-                && cached_url.as_ref() == url
-            {
-                return Some(args.clone());
-            }
-            let url_instance = self.url_instance(url)?;
-            let url_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(url_instance) };
-            let args = NSArray::from_retained_slice(&[url_obj]);
-            *self.fn_args_cache_url_only.borrow_mut() = Some((Box::from(url), args.clone()));
-            Some(args)
+            &self.fn_args_cache_url_only
+        };
+        if let Some((cached_url, args)) = cache.borrow().as_ref()
+            && cached_url.as_ref() == url
+        {
+            return Some(args.clone());
         }
+        let url_instance = self.url_instance(url)?;
+        let url_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(url_instance) };
+        let args = if needs_ctx {
+            let ctx_val = self.ctx_object()?;
+            let ctx_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(ctx_val) };
+            NSArray::from_retained_slice(&[url_obj, ctx_obj])
+        } else {
+            NSArray::from_retained_slice(&[url_obj])
+        };
+        *cache.borrow_mut() = Some((Box::from(url), args.clone()));
+        Some(args)
     }
 }
 
@@ -1406,7 +1358,7 @@ fn apply_rewrite(r: &Rewriter, url: &str, rc: &ResolveCtx) -> RewriteOutcome {
             // path. Only LegacyURLObject (`{protocol, host, …}`) returns
             // fall through to the helper, which keeps a single canonical
             // implementation of the field-concatenation rules.
-            match js_value_type(rc.ctx, &raw) {
+            match js_value_type(&rc.engine.ctx, &raw) {
                 JSType::Null => return RewriteOutcome::Drop,
                 JSType::Undefined => return RewriteOutcome::Unchanged,
                 JSType::String => {
@@ -1422,7 +1374,7 @@ fn apply_rewrite(r: &Rewriter, url: &str, rc: &ResolveCtx) -> RewriteOutcome {
                 JSType::Object => {
                     // URL instance OR anything else whose `.href` is a
                     // non-empty string — same fast path the helper takes.
-                    if let Some(s) = read_nonempty_string_property(rc.ctx, &raw, "href") {
+                    if let Some(s) = read_nonempty_string_property(&rc.engine.ctx, &raw, "href") {
                         return if s == url {
                             RewriteOutcome::Unchanged
                         } else {
@@ -1440,14 +1392,15 @@ fn apply_rewrite(r: &Rewriter, url: &str, rc: &ResolveCtx) -> RewriteOutcome {
             let raw_obj: Retained<AnyObject> = unsafe { Retained::cast_unchecked(raw) };
             let helper_args = NSArray::from_retained_slice(&[raw_obj]);
             let Some(normalised) = (unsafe {
-                rc.rewrite_result_helper
+                rc.engine
+                    .rewrite_result_helper
                     .callWithArguments(Some(&helper_args))
             }) else {
                 return RewriteOutcome::Unchanged;
             };
             // Helper post-checks: it can still return null (drop),
             // undefined (passthrough), or a string (the rebuilt href).
-            match js_value_type(rc.ctx, &normalised) {
+            match js_value_type(&rc.engine.ctx, &normalised) {
                 JSType::Null => RewriteOutcome::Drop,
                 JSType::Undefined => RewriteOutcome::Unchanged,
                 _ => match js_to_string(&normalised) {

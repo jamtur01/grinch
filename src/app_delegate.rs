@@ -279,10 +279,7 @@ define_class!(
                     eprintln!("usage: Grinch --test <url>");
                     std::process::exit(2);
                 };
-                self.reload_engine();
-                self.test_url(url);
-                if self.ivars().engine.borrow().is_none() { std::process::exit(1); }
-                terminate(self.mtm());
+                self.run_cli_command(|engine| Self::test_url(engine, url));
                 return;
             }
             if let Some(idx) = cli_bench {
@@ -298,10 +295,7 @@ define_class!(
                     eprintln!("grinch: --bench iterations must be a positive integer");
                     std::process::exit(2);
                 }
-                self.reload_engine();
-                self.bench(n, url);
-                if self.ivars().engine.borrow().is_none() { std::process::exit(1); }
-                terminate(self.mtm());
+                self.run_cli_command(|engine| Self::bench(engine, n, url));
                 return;
             }
             if let Some(idx) = cli_bench_init {
@@ -320,10 +314,7 @@ define_class!(
                 return;
             }
             if cli_list_rules {
-                self.reload_engine();
-                self.list_rules();
-                if self.ivars().engine.borrow().is_none() { std::process::exit(1); }
-                terminate(self.mtm());
+                self.run_cli_command(Self::list_rules);
                 return;
             }
             if cli_list_browsers {
@@ -876,12 +867,20 @@ impl Delegate {
         item.setState(state);
     }
 
-    fn list_rules(&self) {
-        let engine_ref = self.ivars().engine.borrow();
-        let Some(engine) = engine_ref.as_ref() else {
-            println!("grinch: no config loaded");
-            return;
-        };
+    fn run_cli_command(&self, run: impl FnOnce(&Engine)) {
+        self.reload_engine();
+        {
+            let engine = self.ivars().engine.borrow();
+            let Some(engine) = engine.as_ref() else {
+                println!("grinch: no config loaded");
+                std::process::exit(1);
+            };
+            run(engine);
+        }
+        terminate(self.mtm());
+    }
+
+    fn list_rules(engine: &Engine) {
         let lines = engine.rule_listing();
         if lines.is_empty() {
             println!("grinch: no rules in config (everything falls through to default)");
@@ -945,12 +944,7 @@ impl Delegate {
         }
     }
 
-    fn test_url(&self, raw: &str) {
-        let engine_ref = self.ivars().engine.borrow();
-        let Some(engine) = engine_ref.as_ref() else {
-            println!("grinch: no config loaded");
-            return;
-        };
+    fn test_url(engine: &Engine, raw: &str) {
         let opener = Opener {
             bundle_id: "test.app".to_string(),
             name: "test".to_string(),
@@ -973,12 +967,7 @@ impl Delegate {
         }
     }
 
-    fn bench(&self, n: usize, url: &str) {
-        let engine_ref = self.ivars().engine.borrow();
-        let Some(engine) = engine_ref.as_ref() else {
-            println!("grinch: no config loaded");
-            return;
-        };
+    fn bench(engine: &Engine, n: usize, url: &str) {
         let opener = Opener {
             bundle_id: "com.tinyspeck.slackmacgap".to_string(),
             name: "Slack".to_string(),

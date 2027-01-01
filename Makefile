@@ -30,8 +30,8 @@ DMG_STAGE = build/dmg-staging
 # Sparkle auto-update framework. The SHA-256 is the GitHub release asset
 # digest; bump both together. The extracted bin/generate_appcast is used by
 # the release workflow, so the app and the appcast tooling share one pin.
-SPARKLE_VERSION   = 2.10.0
-SPARKLE_SHA256    = c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c
+SPARKLE_VERSION   = 2.11.2
+SPARKLE_SHA256    = 5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528
 SPARKLE_DIR       = build/sparkle-$(SPARKLE_VERSION)
 SPARKLE_ARCHIVE   = $(SPARKLE_DIR)/Sparkle-$(SPARKLE_VERSION).tar.xz
 SPARKLE_FRAMEWORK = $(SPARKLE_DIR)/Sparkle.framework

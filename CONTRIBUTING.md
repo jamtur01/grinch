@@ -152,7 +152,7 @@ Install the version used by CI, then check the dependency graph against
 [`deny.toml`](deny.toml):
 
 ```sh
-cargo install --locked cargo-deny --version 0.20.2
+cargo install --locked cargo-deny --version 0.22.2
 cargo deny check
 ```
 

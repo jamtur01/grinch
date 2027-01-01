@@ -743,14 +743,8 @@ enum ScanState {
     Code,
     LineComment,
     BlockComment,
-    SingleString,
-    DoubleString,
-    /// Treat backtick template literals as opaque. `${…}` interpolations
-    /// nominally contain expressions, but ES syntax doesn't allow `import`
-    /// or `export` statements in expression position — skipping straight
-    /// through to the closing backtick is cheaper than tracking nested
-    /// braces and is correct for any real config.
-    TemplateString,
+    // Template expressions cannot contain module declarations, so skip them too.
+    Quoted(u8),
 }
 
 fn scan_module_tokens(src: &str) -> Vec<ModuleToken> {
@@ -794,20 +788,8 @@ fn scan_module_tokens(src: &str) -> Vec<ModuleToken> {
                         _ => {}
                     }
                 }
-                if b == b'\'' {
-                    state = ScanState::SingleString;
-                    stmt_start = false;
-                    i += 1;
-                    continue;
-                }
-                if b == b'"' {
-                    state = ScanState::DoubleString;
-                    stmt_start = false;
-                    i += 1;
-                    continue;
-                }
-                if b == b'`' {
-                    state = ScanState::TemplateString;
+                if b == b'\'' || b == b'"' || b == b'`' {
+                    state = ScanState::Quoted(b);
                     stmt_start = false;
                     i += 1;
                     continue;
@@ -855,34 +837,13 @@ fn scan_module_tokens(src: &str) -> Vec<ModuleToken> {
                     i += 1;
                 }
             }
-            ScanState::SingleString | ScanState::DoubleString => {
-                let close = if matches!(state, ScanState::SingleString) {
-                    b'\''
-                } else {
-                    b'"'
-                };
+            ScanState::Quoted(close) => {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
                     if bytes[i + 1] == b'\n' {
                         line += 1;
                     }
                     i += 2;
                 } else if bytes[i] == close {
-                    state = ScanState::Code;
-                    i += 1;
-                } else {
-                    if bytes[i] == b'\n' {
-                        line += 1;
-                    }
-                    i += 1;
-                }
-            }
-            ScanState::TemplateString => {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    if bytes[i + 1] == b'\n' {
-                        line += 1;
-                    }
-                    i += 2;
-                } else if bytes[i] == b'`' {
                     state = ScanState::Code;
                     i += 1;
                 } else {

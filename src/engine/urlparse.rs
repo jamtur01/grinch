@@ -133,6 +133,11 @@ pub(crate) fn strip_params(
         (rest, "")
     };
 
+    let should_strip = |kv: &str| {
+        let key = kv.split_once('=').map_or(kv, |(key, _)| key);
+        exact.contains(key) || prefixes.iter().any(|prefix| key.starts_with(prefix))
+    };
+
     // First pass: scan kv pairs, track total + kept-byte count. We bail
     // before allocating if nothing matches — the common case for URLs
     // with a query but no tracking params. When we do allocate, the
@@ -145,8 +150,7 @@ pub(crate) fn strip_params(
             continue;
         }
         total += 1;
-        let key = kv.split_once('=').map(|(k, _)| k).unwrap_or(kv);
-        if exact.contains(key) || prefixes.iter().any(|p| key.starts_with(p)) {
+        if should_strip(kv) {
             stripped += 1;
             continue;
         }
@@ -174,8 +178,7 @@ pub(crate) fn strip_params(
             if kv.is_empty() {
                 continue;
             }
-            let key = kv.split_once('=').map(|(k, _)| k).unwrap_or(kv);
-            if exact.contains(key) || prefixes.iter().any(|p| key.starts_with(p)) {
+            if should_strip(kv) {
                 continue;
             }
             if !first {

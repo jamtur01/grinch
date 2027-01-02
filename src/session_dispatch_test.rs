@@ -512,13 +512,25 @@ fn verify_ambiguous_callback() {
     ));
 }
 
-fn verify_actions_window(mtm: MainThreadMarker) {
-    let old_home = std::env::var_os("HOME");
-    let home = std::env::temp_dir().join(format!("grinch-actions-{}", NSUUID::new().UUIDString()));
-    std::fs::create_dir(&home).unwrap();
-    let config = home.join(".grinch.js");
+fn visible_window(app: &NSApplication) -> Retained<NSWindow> {
+    let windows = app.windows();
+    (0..windows.count())
+        .map(|i| windows.objectAtIndex(i))
+        .find(|window| window.isVisible())
+        .expect("expected a visible window")
+}
+
+fn with_test_home(mtm: MainThreadMarker, verify: fn(MainThreadMarker, &Path)) {
+    let directory =
+        std::env::temp_dir().join(format!("grinch-dispatch-{}", NSUUID::new().UUIDString()));
+    std::fs::create_dir(&directory).unwrap();
+    engine::integration_tests::with_home(&directory, || verify(mtm, &directory));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+fn verify_actions_window(mtm: MainThreadMarker, directory: &Path) {
+    let config = directory.join(".grinch.js");
     std::fs::write(&config, "module.exports = {};").unwrap();
-    unsafe { std::env::set_var("HOME", &home) };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     let delegate = app_delegate::Delegate::new(mtm);
@@ -530,11 +542,7 @@ fn verify_actions_window(mtm: MainThreadMarker) {
         app.activationPolicy(),
         NSApplicationActivationPolicy::Accessory
     );
-    let windows = app.windows();
-    let window = (0..windows.count())
-        .map(|i| windows.objectAtIndex(i))
-        .find(|window| window.isVisible())
-        .unwrap();
+    let window = visible_window(&app);
     assert!(window.isVisible());
     let content = window.contentView().unwrap();
     let views = content.subviews();
@@ -577,17 +585,23 @@ fn verify_actions_window(mtm: MainThreadMarker) {
     }
     let reload = reload.unwrap();
     let status = status.unwrap();
-    let _: () = unsafe { msg_send![&*reload, performClick: None::<&objc2::runtime::AnyObject>] };
-    let value: Retained<NSString> = unsafe { msg_send![&*status, stringValue] };
-    assert!(value.to_string().contains("Config error:"));
-    std::fs::write(&config, "module.exports = { default: null, rules: [{ match: 'example.com', browser: 'com.google.Chrome', profile: 'Work' }] };").unwrap();
-    let _: () = unsafe { msg_send![&*reload, performClick: None::<&objc2::runtime::AnyObject>] };
-    let value: Retained<NSString> = unsafe { msg_send![&*status, stringValue] };
-    assert!(value.to_string().contains("Config warning:"));
+    let reload_status = || {
+        let _: () =
+            unsafe { msg_send![&*reload, performClick: None::<&objc2::runtime::AnyObject>] };
+        let value: Retained<NSString> = unsafe { msg_send![&*status, stringValue] };
+        value.to_string()
+    };
+    assert!(reload_status().contains("Config error:"));
+    std::fs::write(
+        &config,
+        "module.exports = { default: null, rules: [{
+            match: 'example.com', browser: 'com.google.Chrome', profile: 'Work'
+        }] };",
+    )
+    .unwrap();
+    assert!(reload_status().contains("Config warning:"));
     std::fs::write(&config, "module.exports = { default: null };").unwrap();
-    let _: () = unsafe { msg_send![&*reload, performClick: None::<&objc2::runtime::AnyObject>] };
-    let value: Retained<NSString> = unsafe { msg_send![&*status, stringValue] };
-    assert_eq!(value.to_string(), "Config loaded");
+    assert_eq!(reload_status(), "Config loaded");
     verify_window_overlap(mtm, &app, &delegate, &window);
     let _: Bool = unsafe {
         msg_send![&*delegate, applicationShouldHandleReopen: &*app, hasVisibleWindows: false]
@@ -598,14 +612,6 @@ fn verify_actions_window(mtm: MainThreadMarker) {
         app.activationPolicy(),
         NSApplicationActivationPolicy::Prohibited
     );
-    unsafe {
-        if let Some(old_home) = old_home {
-            std::env::set_var("HOME", old_home);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-    std::fs::remove_dir_all(home).unwrap();
 }
 
 fn verify_window_overlap(
@@ -652,11 +658,7 @@ fn verify_update_button_binding(mtm: MainThreadMarker) {
     let _: Bool = unsafe {
         msg_send![&*delegate, applicationShouldHandleReopen: &*app, hasVisibleWindows: false]
     };
-    let windows = app.windows();
-    let window = (0..windows.count())
-        .map(|i| windows.objectAtIndex(i))
-        .find(|window| window.isVisible())
-        .unwrap();
+    let window = visible_window(&app);
     let views = window.contentView().unwrap().subviews();
     let button = (0..views.count())
         .map(|i| views.objectAtIndex(i))
@@ -728,10 +730,7 @@ fn wait_for_probe_events(path: &Path, count: usize) -> Vec<String> {
     }
 }
 
-fn verify_real_reopen() {
-    let id = NSUUID::new().UUIDString().to_string();
-    let directory = std::env::temp_dir().join(format!("grinch-reopen-{id}"));
-    let bundle = directory.join("ReopenProbe.app");
+fn create_probe(bundle: &Path, bundle_id: &str) -> PathBuf {
     let contents = bundle.join("Contents");
     let executable = contents.join("MacOS/probe");
     std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -741,11 +740,19 @@ fn verify_real_reopen() {
         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\
         <plist version=\"1.0\"><dict><key>CFBundleIdentifier</key>\
-        <string>org.grinch.test.reopen-{id}</string><key>CFBundleExecutable</key>\
+        <string>{bundle_id}</string><key>CFBundleExecutable</key>\
         <string>probe</string><key>CFBundlePackageType</key><string>APPL</string>\
         <key>LSUIElement</key><true/></dict></plist>"
     );
     std::fs::write(contents.join("Info.plist"), plist).unwrap();
+    executable
+}
+
+fn verify_real_reopen() {
+    let id = NSUUID::new().UUIDString().to_string();
+    let directory = std::env::temp_dir().join(format!("grinch-reopen-{id}"));
+    let bundle = directory.join("ReopenProbe.app");
+    let executable = create_probe(&bundle, &format!("org.grinch.test.reopen-{id}"));
     let events = directory.join("events");
     let child = Command::new(&executable)
         .arg("--reopen-probe")
@@ -763,17 +770,12 @@ fn verify_real_reopen() {
     }
 }
 
-fn verify_ordinary_startup_delivery(mtm: MainThreadMarker) {
-    let directory =
-        std::env::temp_dir().join(format!("grinch-url-startup-{}", NSUUID::new().UUIDString()));
-    std::fs::create_dir_all(&directory).unwrap();
+fn verify_ordinary_startup_delivery(mtm: MainThreadMarker, directory: &Path) {
     std::fs::write(
         directory.join(".grinch.js"),
         "module.exports = { default: null, options: { logRequests: true } };",
     )
     .unwrap();
-    let previous = std::env::var_os("HOME");
-    unsafe { std::env::set_var("HOME", &directory) };
     let app = NSApplication::sharedApplication(mtm);
     let delegate = app_delegate::Delegate::new(mtm);
     let first = NSURL::URLWithString(&NSString::from_str("https://first.example/")).unwrap();
@@ -833,30 +835,15 @@ fn verify_ordinary_startup_delivery(mtm: MainThreadMarker) {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
         event["event"] == "config_error" && event["droppedUrls"] == 2
     }));
-    unsafe {
-        if let Some(home) = previous {
-            std::env::set_var("HOME", home);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
-fn verify_missing_app_warning(mtm: MainThreadMarker) {
-    let directory = std::env::temp_dir().join(format!(
-        "grinch-missing-app-warning-{}",
-        NSUUID::new().UUIDString()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
+fn verify_missing_app_warning(mtm: MainThreadMarker, directory: &Path) {
     let config = directory.join(".grinch.js");
     std::fs::write(
         &config,
         "module.exports = { default: 'com.grinch.test.missing-browser' };",
     )
     .unwrap();
-    let previous = std::env::var_os("HOME");
-    unsafe { std::env::set_var("HOME", &directory) };
     let app = NSApplication::sharedApplication(mtm);
     let delegate = app_delegate::Delegate::new(mtm);
     let menu = NSMenu::new(mtm);
@@ -867,7 +854,10 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
     delegate.finish_url_startup();
     let url = NSURL::URLWithString(&NSString::from_str("https://example.invalid/")).unwrap();
     let urls = NSArray::from_retained_slice(&[url]);
-    let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    let open_url = || {
+        let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    };
+    open_url();
     let warning = delegate.status_error().unwrap();
     assert!(
         warning.contains("com.grinch.test.missing-browser"),
@@ -893,7 +883,7 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
         delegate.status_error().as_deref(),
         Some(workspace::BROWSER_IS_GRINCH)
     );
-    let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    open_url();
     assert!(delegate.status_error().is_some());
     let bundle = directory.join("Removed Browser.app");
     let contents = bundle.join("Contents");
@@ -917,7 +907,7 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
     delegate.reload_engine();
     assert!(delegate.status_error().is_none());
     std::fs::remove_dir_all(&bundle).unwrap();
-    let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    open_url();
     let warning = delegate.status_error().unwrap();
     assert!(warning.contains(&*bundle.to_string_lossy()), "{warning}");
     std::fs::write(
@@ -930,7 +920,7 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
     .unwrap();
     delegate.reload_engine();
     assert!(warning_item.isHidden());
-    let _: () = unsafe { msg_send![&*delegate, application: &*app, openURLs: &*urls] };
+    open_url();
     assert!(!warning_item.isHidden());
     assert!(
         warning_item.title().to_string().contains("Config warning"),
@@ -940,14 +930,6 @@ fn verify_missing_app_warning(mtm: MainThreadMarker) {
     std::fs::write(&config, "module.exports = { default: 'com.apple.Safari' };").unwrap();
     delegate.reload_engine();
     assert!(delegate.status_error().is_none());
-    unsafe {
-        if let Some(home) = previous {
-            std::env::set_var("HOME", home);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 struct DuplicateProbes {
@@ -989,18 +971,7 @@ fn verify_simultaneous_duplicate_startup() {
     let id = NSUUID::new().UUIDString().to_string();
     let bundle_id = format!("org.grinch.test.duplicate-{id}");
     let directory = std::env::temp_dir().join(format!("grinch-duplicate-{id}"));
-    let contents = directory.join("Probe.app/Contents");
-    let executable = contents.join("MacOS/probe");
-    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
-        <key>CFBundleIdentifier</key><string>{bundle_id}</string>\
-        <key>CFBundleExecutable</key><string>probe</string>\
-        <key>CFBundlePackageType</key><string>APPL</string>\
-        <key>LSUIElement</key><true/></dict></plist>"
-    );
-    std::fs::write(contents.join("Info.plist"), plist).unwrap();
+    let executable = create_probe(&directory.join("Probe.app"), &bundle_id);
     let mut probes = DuplicateProbes {
         children: Vec::new(),
         directory,
@@ -1086,19 +1057,19 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--check-startup-urls") {
-        verify_ordinary_startup_delivery(mtm);
+        with_test_home(mtm, verify_ordinary_startup_delivery);
         return;
     }
     if std::env::args().any(|arg| arg == "--check-missing-app-warning") {
-        verify_missing_app_warning(mtm);
+        with_test_home(mtm, verify_missing_app_warning);
         return;
     }
     verify_real_reopen();
-    verify_ordinary_startup_delivery(mtm);
-    verify_missing_app_warning(mtm);
+    with_test_home(mtm, verify_ordinary_startup_delivery);
+    with_test_home(mtm, verify_missing_app_warning);
     verify_simultaneous_duplicate_startup();
     verify_update_button_binding(mtm);
-    verify_actions_window(mtm);
+    with_test_home(mtm, verify_actions_window);
     session_handler::install(mtm, forwarded);
     verify_startup_queue(mtm);
     verify_ambiguous_callback();

@@ -311,24 +311,26 @@ pub(crate) fn build_url_instance(
     unsafe { ctx.evaluateScript(Some(&NSString::from_str("({})"))) }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_ctx_object(
-    ctx: &JSContext,
-    helper: &JSValue,
-    opener_str_cache: &RefCell<std::collections::HashMap<String, Retained<JSValue>>>,
-    js_true: &Retained<JSValue>,
-    js_false: &Retained<JSValue>,
+    engine: &Engine,
     url: &str,
     opener: &Opener,
     m: ModifierFlags,
 ) -> Option<Retained<JSValue>> {
+    let ctx = &engine.ctx;
+    let opener_str_cache = &engine.opener_str_cache;
     // URL changes per resolve (or per rewrite); not worth caching across
     // resolves. Opener fields stabilise (same Mail / Slack / Outlook over
     // and over) → engine's opener_str_cache. Modifier flags are bools and
     // we hold a single cached Retained<JSValue> per truth value on the
     // Engine — clones here are refcount bumps, not JSC bridge crossings.
-    let bool_v =
-        |b: bool| -> Retained<JSValue> { if b { js_true.clone() } else { js_false.clone() } };
+    let bool_v = |b: bool| -> Retained<JSValue> {
+        if b {
+            engine.js_true.clone()
+        } else {
+            engine.js_false.clone()
+        }
+    };
     // js_string / cached_js_string return None on JSC OOM. Propagate
     // via `?` to the function's Option return; the caller treats that
     // as "fn matcher won't match" and continues with the next rule.
@@ -352,7 +354,7 @@ pub(crate) fn build_ctx_object(
         unsafe { Retained::cast_unchecked(bool_v(m.function)) },
     ];
     let args = NSArray::from_retained_slice(&args_objs);
-    let result = unsafe { helper.callWithArguments(Some(&args)) };
+    let result = unsafe { engine.make_ctx_helper.callWithArguments(Some(&args)) };
     if result.is_none() {
         // Helper returned null (likely the user's config replaced or broke
         // the prelude). Warn once and let the caller fall through — the fn

@@ -630,15 +630,7 @@ fn default_engine_fixture_isolates_runtime_error_logs() {
             resolve(&engine, "https://example.com/").0,
             "com.apple.Safari"
         );
-        let events = read_log_events(&path);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["event"], "runtime_js_error");
-        assert!(
-            events[0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("isolated boom")
-        );
+        assert_runtime_error(&path, "isolated boom");
     });
     assert!(!home.join("Library/Logs/Grinch").exists());
 }
@@ -987,13 +979,10 @@ fn invalid_log_format_preserves_routing_and_current_format() {
         resolve(&engine, "https://example.com/").0,
         "com.apple.Safari"
     );
-    let body = std::fs::read_to_string(diagnostics.ensure_file().unwrap()).unwrap();
-    let mut events = body.lines();
-    let row: serde_json::Value = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert_eq!(row["event"], "config_error");
-    assert!(row["message"].as_str().unwrap().contains("logFormat"));
-    let row: serde_json::Value = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert_eq!(row["event"], "resolve");
+    let events = read_log_events(&diagnostics.ensure_file().unwrap());
+    assert_eq!(events[0]["event"], "config_error");
+    assert!(events[0]["message"].as_str().unwrap().contains("logFormat"));
+    assert_eq!(events[1]["event"], "resolve");
     let _ = build_engine_with_diagnostics(
         r#"module.exports = { default: "com.apple.Safari", options: { logFormat: "text" } };"#,
         Rc::clone(&diagnostics),
@@ -1029,9 +1018,7 @@ fn null_and_undefined_log_format_use_default() {
             resolve(&engine, "https://example.com/").0,
             "com.apple.Safari"
         );
-        let body = std::fs::read_to_string(diagnostics.ensure_file().unwrap()).unwrap();
-        for line in body.lines() {
-            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        for row in read_log_events(&diagnostics.ensure_file().unwrap()) {
             assert_ne!(row["event"], "config_error");
         }
     }
@@ -1121,7 +1108,7 @@ static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// file on first write, so HOME must still point at the test tmpdir
 /// when resolves happen — hence holding the lock around the whole
 /// engine-and-resolves block, not just the construction call.
-fn with_home<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_home<R>(home: &std::path::Path, f: impl FnOnce() -> R) -> R {
     let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prev = std::env::var_os("HOME");
     unsafe {
@@ -1147,12 +1134,20 @@ fn unique_tmp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("grinch-{}-{}-{}", name, std::process::id(), n))
 }
 
-fn read_log_events(path: &std::path::Path) -> Vec<serde_json::Value> {
+pub(crate) fn read_log_events(path: &std::path::Path) -> Vec<serde_json::Value> {
     std::fs::read_to_string(path)
         .expect("diagnostic log should be readable")
         .lines()
         .map(|line| serde_json::from_str(line).expect("diagnostic event should be JSON"))
         .collect()
+}
+
+fn assert_runtime_error(path: &std::path::Path, message: &str) {
+    let events = read_log_events(path);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "runtime_js_error");
+    assert_eq!(events[0]["path"], "test-config.js");
+    assert!(events[0]["message"].as_str().unwrap().contains(message));
 }
 
 #[test]
@@ -1221,16 +1216,7 @@ fn runtime_js_error_is_recorded_without_request_logging() {
         resolve(&engine, "https://example.com/").0,
         "com.apple.Safari"
     );
-    let events = read_log_events(&path);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["event"], "runtime_js_error");
-    assert_eq!(events[0]["path"], "test-config.js");
-    assert!(
-        events[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("direct boom")
-    );
+    assert_runtime_error(&path, "direct boom");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -1257,15 +1243,7 @@ fn throwing_matcher_is_recorded_and_later_rule_runs() {
         resolve(&engine, "https://example.com/").0,
         "com.google.Chrome"
     );
-    let events = read_log_events(&path);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["event"], "runtime_js_error");
-    assert!(
-        events[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("later-rule boom")
-    );
+    assert_runtime_error(&path, "later-rule boom");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -2915,6 +2893,12 @@ fn legacy_url_url_returns_legacy_object_shape() {
     );
 }
 
+fn assert_known_opener_matches(engine: &Engine) {
+    let known = opener("com.x", "X");
+    let (browser, _) = resolve_with(engine, "https://x/", &known, ModifierFlags::default());
+    assert_eq!(browser, "com.google.Chrome");
+}
+
 #[test]
 fn legacy_url_opener_returns_active_opener_with_warning() {
     // Match Finicky v4: url.opener warns and returns the live opener.
@@ -2932,9 +2916,7 @@ fn legacy_url_opener_returns_active_opener_with_warning() {
                 }],
             };"#,
     );
-    let known = opener("com.x", "X");
-    let (browser, _) = resolve_with(&e, "https://x/", &known, ModifierFlags::default());
-    assert_eq!(browser, "com.google.Chrome");
+    assert_known_opener_matches(&e);
 }
 
 #[test]
@@ -3228,26 +3210,31 @@ fn browser_spec_string_with_profile_shorthand() {
     assert_eq!(resolve(&e, "https://x/").0, "com.google.Chrome");
 }
 
+/// Re-run a test in isolation when it needs fresh process-wide caches.
+pub(crate) fn run_in_child(test: &str, marker: &str) -> bool {
+    if std::env::var_os(marker).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(marker, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{test} failed or ran no tests:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn firefox_selectable_profile_routing() {
-    const CHILD: &str = "GRINCH_FIREFOX_GROUP_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "engine::integration_tests::firefox_selectable_profile_routing",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    if run_in_child(
+        "engine::integration_tests::firefox_selectable_profile_routing",
+        "GRINCH_FIREFOX_GROUP_TEST_CHILD",
+    ) {
         return;
     }
     let home = unique_tmp("firefox-groups");
@@ -3257,16 +3244,25 @@ fn firefox_selectable_profile_routing() {
     for name in ["work", "one", "two"] {
         std::fs::create_dir_all(root.join("Profiles").join(name)).unwrap();
     }
-    std::fs::write(
-        root.join("profiles.ini"),
-        "[Profile0]\nName=Legacy\nStoreID=Group1\n",
-    )
-    .unwrap();
-    let status = std::process::Command::new("/usr/bin/sqlite3")
-        .arg(groups.join("Group1.sqlite"))
-        .arg("CREATE TABLE Profiles(id INTEGER, name TEXT, path TEXT); INSERT INTO Profiles VALUES (1,'Work','Profiles/work'), (2,'Legacy','Profiles/work'), (3,'Same','Profiles/one'), (4,'Same','Profiles/two'), (5,'Missing','Profiles/missing'), (6,'Café','Profiles/work');")
-        .status().unwrap();
-    assert!(status.success());
+    let ini_path = root.join("profiles.ini");
+    let group = groups.join("Group1.sqlite");
+    let valid_ini = "[Profile0]\nName=Legacy\nStoreID=Group1\n";
+    std::fs::write(&ini_path, valid_ini).unwrap();
+    let execute = |sql: &str| {
+        let status = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(&group)
+            .arg(sql)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    execute(
+        "CREATE TABLE Profiles(id INTEGER, name TEXT, path TEXT);
+         INSERT INTO Profiles VALUES
+         (1,'Work','Profiles/work'), (2,'Legacy','Profiles/work'),
+         (3,'Same','Profiles/one'), (4,'Same','Profiles/two'),
+         (5,'Missing','Profiles/missing'), (6,'Café','Profiles/work');",
+    );
     with_home(&home, || {
         for (profile, expected) in [
             (
@@ -3315,33 +3311,20 @@ fn firefox_selectable_profile_routing() {
             let result = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
             assert!(result.browser.bundle_id.is_empty(), "{profile}");
         }
-        std::fs::write(
-            root.join("profiles.ini"),
-            "[Profile0]\nName=Work\n[Profile1]\nName=Work\n",
-        )
-        .unwrap();
+        std::fs::write(&ini_path, "[Profile0]\nName=Work\n[Profile1]\nName=Work\n").unwrap();
         let engine = build_engine("module.exports = {default: 'org.mozilla.firefox:Work'};");
         assert!(resolve(&engine, "https://example.com/").0.is_empty());
         for ini in [
             "[Profile0]\nName=Legacy\nStoreID=Group1\n[Profile1]\nStoreID=Missing\n",
             "[Profile0]\nName=Legacy\nStoreID=../Group1\n",
         ] {
-            std::fs::write(root.join("profiles.ini"), ini).unwrap();
+            std::fs::write(&ini_path, ini).unwrap();
             let engine = build_engine("module.exports = {default: 'org.mozilla.firefox:Work'};");
             let result = engine.resolve("https://x/", &Opener::default(), ModifierFlags::default());
             assert!(result.browser.bundle_id.is_empty(), "{ini}");
         }
-        std::fs::write(
-            root.join("profiles.ini"),
-            "[Profile0]\nName=Legacy\nStoreID=Group1\n",
-        )
-        .unwrap();
-        let status = std::process::Command::new("/usr/bin/sqlite3")
-            .arg(groups.join("Group1.sqlite"))
-            .arg("INSERT INTO Profiles VALUES (7, x'c3a9', 'Profiles/work');")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        std::fs::write(&ini_path, valid_ini).unwrap();
+        execute("INSERT INTO Profiles VALUES (7, x'c3a9', 'Profiles/work');");
         let diagnostics = Rc::new(isolated_diagnostics());
         let engine = build_engine_with_diagnostics(
             "module.exports = {default: 'org.mozilla.firefox:Work'};",
@@ -3358,25 +3341,10 @@ fn firefox_selectable_profile_routing() {
 #[test]
 fn profile_read_failures_and_reload() {
     // Run alone: the fixture changes HOME and exercises process-wide profile caches.
-    const CHILD: &str = "GRINCH_PROFILE_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "engine::integration_tests::profile_read_failures_and_reload",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("1 passed"), "child ran no tests:\n{stdout}");
+    if run_in_child(
+        "engine::integration_tests::profile_read_failures_and_reload",
+        "GRINCH_PROFILE_TEST_CHILD",
+    ) {
         return;
     }
     let tmp = unique_tmp("profile-access");
@@ -3586,28 +3554,21 @@ fn check_missing_and_invalid_profile_data(
     log: &std::path::Path,
 ) {
     std::fs::remove_file(chrome).unwrap();
-    let engine = build_engine_with_diagnostics(
-        r#"module.exports = { default: "com.google.Chrome:Work" };"#,
-        Rc::clone(diagnostics),
-    );
-    assert!(resolve(&engine, "https://x/").0.is_empty());
-    assert!(
-        read_log_events(log)
-            .iter()
-            .any(|event| event["message"].as_str().unwrap().contains("No such file"))
-    );
-    std::fs::write(chrome, "not json").unwrap();
-    let engine = build_engine_with_diagnostics(
-        r#"module.exports = { default: "com.google.Chrome:Work" };"#,
-        Rc::clone(diagnostics),
-    );
-    assert!(resolve(&engine, "https://x/").0.is_empty());
-    assert!(read_log_events(log).iter().any(|event| {
-        event["message"]
-            .as_str()
-            .unwrap()
-            .contains("expected ident")
-    }));
+    for (contents, expected) in [(None, "No such file"), (Some("not json"), "expected ident")] {
+        if let Some(contents) = contents {
+            std::fs::write(chrome, contents).unwrap();
+        }
+        let engine = build_engine_with_diagnostics(
+            r#"module.exports = { default: "com.google.Chrome:Work" };"#,
+            Rc::clone(diagnostics),
+        );
+        assert!(resolve(&engine, "https://x/").0.is_empty());
+        assert!(
+            read_log_events(log)
+                .iter()
+                .any(|event| { event["message"].as_str().unwrap().contains(expected) })
+        );
+    }
 }
 
 #[test]
@@ -3616,36 +3577,33 @@ fn browser_spec_string_with_no_colon_unchanged() {
     assert_eq!(resolve(&e, "https://x/").0, "com.google.Chrome");
 }
 
+#[track_caller]
+fn assert_default_launch(default: &str, bundle_id: &str, args: &[&str], strategy: &str) {
+    let engine = build_engine(&format!("module.exports = {{ default: {default} }};"));
+    let result = engine.resolve("https://x/", &Opener::default(), ModifierFlags::default());
+    assert_eq!(result.browser.bundle_id, bundle_id);
+    assert_eq!(result.browser.args, args);
+    assert_eq!(launch_strategy(&result), strategy);
+}
+
 #[test]
 fn parse_browser_jsval_firefox_profile_resolves_via_p_flag() {
-    let tmp = unique_tmp("firefox-profile");
-    std::fs::create_dir_all(&tmp).unwrap();
-    let e = build_engine_with_diagnostics(
-        r#"module.exports = {
-                default: { name: "org.mozilla.firefox", profile: "Work" },
-            };"#,
-        Rc::new(DiagnosticLog::at_path(tmp.join("diagnostic.log"))),
+    assert_default_launch(
+        r#"{ name: "org.mozilla.firefox", profile: "Work" }"#,
+        "org.mozilla.firefox",
+        &["-P", "Work"],
+        "launch_new_instance",
     );
-    let result = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert_eq!(result.browser.bundle_id, "org.mozilla.firefox");
-    assert_eq!(result.browser.args, ["-P", "Work"]);
-    assert_eq!(launch_strategy(&result), "launch_new_instance");
-    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
 fn parse_browser_jsval_firefox_profile_via_shorthand_string() {
-    let tmp = unique_tmp("firefox-profile-shorthand");
-    std::fs::create_dir_all(&tmp).unwrap();
-    let e = build_engine_with_diagnostics(
-        r#"module.exports = { default: "org.mozilla.firefox:Work" };"#,
-        Rc::new(DiagnosticLog::at_path(tmp.join("diagnostic.log"))),
+    assert_default_launch(
+        r#""org.mozilla.firefox:Work""#,
+        "org.mozilla.firefox",
+        &["-P", "Work"],
+        "launch_new_instance",
     );
-    let result = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert_eq!(result.browser.bundle_id, "org.mozilla.firefox");
-    assert_eq!(result.browser.args, ["-P", "Work"]);
-    assert_eq!(launch_strategy(&result), "launch_new_instance");
-    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -3654,50 +3612,35 @@ fn parse_browser_jsval_incognito_chromium_emits_incognito_flag() {
     // browsers and force a fresh instance (so Chrome's running
     // instance doesn't swallow the URL via Apple Event GURL where the
     // flag would be silently ignored).
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "com.google.Chrome", incognito: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "com.google.Chrome", incognito: true }"#,
+        "com.google.Chrome",
+        &["--incognito"],
+        "launch_new_instance",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert_eq!(res.browser.bundle_id, "com.google.Chrome");
-    assert!(
-        res.browser.args.iter().any(|a| a == "--incognito"),
-        "expected --incognito in args, got {:?}",
-        res.browser.args
-    );
-    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
 fn parse_browser_jsval_incognito_firefox_emits_private_window_flag() {
     // Firefox-family analog: --private-window instead of --incognito.
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "org.mozilla.firefox", incognito: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "org.mozilla.firefox", incognito: true }"#,
+        "org.mozilla.firefox",
+        &["--private-window"],
+        "launch_new_instance",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert!(
-        res.browser.args.iter().any(|a| a == "--private-window"),
-        "expected --private-window in args, got {:?}",
-        res.browser.args
-    );
-    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
 fn parse_browser_jsval_incognito_false_emits_no_flag() {
     // `incognito: false` is identical to omitting the field — no flag
     // appended, the running browser can be reused.
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "com.google.Chrome", incognito: false },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "com.google.Chrome", incognito: false }"#,
+        "com.google.Chrome",
+        &[],
+        "open_urls",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert!(!res.browser.args.iter().any(|a| a == "--incognito"));
-    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
@@ -3705,53 +3648,36 @@ fn parse_browser_jsval_incognito_safari_logs_and_passes_through() {
     // Safari has no CLI private-mode flag; the engine should accept
     // the config but emit no extra args (warning goes to stderr,
     // observable via the unsupported-family branch).
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "com.apple.Safari", incognito: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "com.apple.Safari", incognito: true }"#,
+        "com.apple.Safari",
+        &[],
+        "open_urls",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert_eq!(res.browser.bundle_id, "com.apple.Safari");
-    assert!(res.browser.args.is_empty());
-    // Safari incognito doesn't trigger the new-instance flag — there's
-    // no reason to spawn a fresh helper if we can't pass a useful arg.
-    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
 fn parse_browser_jsval_open_in_new_window_chromium_emits_new_window_flag() {
     // `openInNewWindow: true` on Chromium adds `--new-window` and forces
     // a fresh instance so the flag isn't swallowed by GURL routing.
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "com.google.Chrome", openInNewWindow: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "com.google.Chrome", openInNewWindow: true }"#,
+        "com.google.Chrome",
+        &["--new-window"],
+        "launch_new_instance",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert!(
-        res.browser.args.iter().any(|a| a == "--new-window"),
-        "expected --new-window in args, got {:?}",
-        res.browser.args
-    );
-    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
 fn parse_browser_jsval_open_in_new_window_firefox_emits_new_window_flag() {
     // Modern Firefox (>= 89) accepts `--new-window` alongside legacy
     // `-new-window`; we emit the modern form for parity with Chromium.
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "org.mozilla.firefox", openInNewWindow: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "org.mozilla.firefox", openInNewWindow: true }"#,
+        "org.mozilla.firefox",
+        &["--new-window"],
+        "launch_new_instance",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert!(
-        res.browser.args.iter().any(|a| a == "--new-window"),
-        "expected --new-window in args, got {:?}",
-        res.browser.args
-    );
-    assert_eq!(launch_strategy(&res), "launch_new_instance");
 }
 
 #[test]
@@ -3783,15 +3709,12 @@ fn parse_browser_jsval_open_in_new_window_composes_with_incognito_and_profile() 
 fn parse_browser_jsval_open_in_new_window_safari_logs_and_passes_through() {
     // Safari has no equivalent CLI flag; config is accepted, no flag
     // appended, no new-instance forced.
-    let e = build_engine(
-        r#"module.exports = {
-                default: { name: "com.apple.Safari", openInNewWindow: true },
-            };"#,
+    assert_default_launch(
+        r#"{ name: "com.apple.Safari", openInNewWindow: true }"#,
+        "com.apple.Safari",
+        &[],
+        "open_urls",
     );
-    let res = e.resolve("https://x/", &Opener::default(), ModifierFlags::default());
-    assert_eq!(res.browser.bundle_id, "com.apple.Safari");
-    assert!(res.browser.args.is_empty());
-    assert_eq!(launch_strategy(&res), "open_urls");
 }
 
 #[test]
@@ -4083,9 +4006,7 @@ fn ctx_opener_is_object_when_opener_known() {
                 }],
             };"#,
     );
-    let known = opener("com.x", "X");
-    let (browser, _) = resolve_with(&e, "https://x/", &known, ModifierFlags::default());
-    assert_eq!(browser, "com.google.Chrome");
+    assert_known_opener_matches(&e);
 }
 
 #[test]

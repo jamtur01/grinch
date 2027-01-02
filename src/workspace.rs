@@ -291,41 +291,18 @@ pub fn is_app_running(id: &str) -> bool {
 /// exited, or the event lacked the `keySenderPIDAttr` and we got 0), or
 /// when that app is Grinch itself.
 pub fn opener_from_pid(pid: i32) -> Option<Opener> {
-    if pid <= 0 {
-        return None;
-    }
-    let app = running_app_for_pid(pid)?;
-    let bundle_id = opener_bundle_id(&app)?;
-    let name = app
-        .localizedName()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let path = app
-        .executableURL()
-        .and_then(|u| u.path())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    Some(Opener {
-        bundle_id,
-        name,
-        path,
-        pid,
-    })
+    running_app_for_pid(pid).and_then(|app| opener_for_app(&app, true))
 }
 
 /// Sender lookup for declarative from() rules; skip unused name and path metadata.
 pub fn opener_id_from_pid(pid: i32) -> Option<Opener> {
-    if pid <= 0 {
-        return None;
-    }
-    let app = running_app_for_pid(pid)?;
-    Some(Opener {
-        bundle_id: opener_bundle_id(&app)?,
-        ..Opener::default()
-    })
+    running_app_for_pid(pid).and_then(|app| opener_for_app(&app, false))
 }
 
 fn running_app_for_pid(pid: i32) -> Option<Retained<NSRunningApplication>> {
+    if pid <= 0 {
+        return None;
+    }
     let apps = NSWorkspace::sharedWorkspace().runningApplications();
     for i in 0..apps.count() {
         let app = apps.objectAtIndex(i);
@@ -579,7 +556,8 @@ fn is_self_opener(pid: i32, bundle_id: &str, self_pid: i32, self_bundle_id: Opti
 }
 
 /// Reject Grinch before fetching opener metadata, including other running copies.
-fn opener_bundle_id(app: &NSRunningApplication) -> Option<String> {
+fn opener_for_app(app: &NSRunningApplication, full: bool) -> Option<Opener> {
+    let pid = app.processIdentifier();
     let bundle_id = app
         .bundleIdentifier()
         .map(|s| s.to_string())
@@ -588,24 +566,19 @@ fn opener_bundle_id(app: &NSRunningApplication) -> Option<String> {
         .bundleIdentifier()
         .map(|s| s.to_string());
     if is_self_opener(
-        app.processIdentifier(),
+        pid,
         &bundle_id,
         NSProcessInfo::processInfo().processIdentifier(),
         self_bundle_id.as_deref(),
     ) {
         return None;
     }
-    Some(bundle_id)
-}
-
-pub fn frontmost_opener() -> Opener {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let Some(app) = workspace.frontmostApplication() else {
-        return Opener::default();
-    };
-    let Some(bundle_id) = opener_bundle_id(&app) else {
-        return Opener::default();
-    };
+    if !full {
+        return Some(Opener {
+            bundle_id,
+            ..Opener::default()
+        });
+    }
     let name = app
         .localizedName()
         .map(|s| s.to_string())
@@ -615,13 +588,19 @@ pub fn frontmost_opener() -> Opener {
         .and_then(|u| u.path())
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let pid = app.processIdentifier();
-    Opener {
-        bundle_id,
+    Some(Opener {
         name,
         path,
         pid,
-    }
+        bundle_id,
+    })
+}
+
+pub fn frontmost_opener() -> Opener {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| opener_for_app(&app, true))
+        .unwrap_or_default()
 }
 
 /// Bundle-id-only variant of [`frontmost_opener`]. Used when the config
@@ -630,17 +609,10 @@ pub fn frontmost_opener() -> Opener {
 /// (each is a LaunchServices round-trip). pid stays 0 since the AX-based
 /// `windowTitle` block can't fire from a config that doesn't read ctx.
 pub fn frontmost_opener_id() -> Opener {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let Some(app) = workspace.frontmostApplication() else {
-        return Opener::default();
-    };
-    let Some(bundle_id) = opener_bundle_id(&app) else {
-        return Opener::default();
-    };
-    Opener {
-        bundle_id,
-        ..Opener::default()
-    }
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| opener_for_app(&app, false))
+        .unwrap_or_default()
 }
 
 /// Check whether Grinch.app has been granted Accessibility permission, and
@@ -1145,25 +1117,14 @@ fn launch_completion_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::integration_tests::{read_log_events, run_in_child};
 
     #[test]
     fn removed_cached_app_bundle_is_not_returned() {
-        const CHILD: &str = "GRINCH_STALE_APP_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "workspace::tests::removed_cached_app_bundle_is_not_returned",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if run_in_child(
+            "workspace::tests::removed_cached_app_bundle_is_not_returned",
+            "GRINCH_STALE_APP_TEST_CHILD",
+        ) {
             return;
         }
         let id = format!("com.grinch.test.removed-{}", std::process::id());
@@ -1275,11 +1236,7 @@ mod tests {
             .join()
             .unwrap();
         }
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let rows = read_log_events(&path);
         assert_eq!(
             rows.len(),
             2,
@@ -1326,11 +1283,7 @@ mod tests {
         let mut suppressed = (*result.browser).clone();
         suppressed.bundle_id.clear();
         assert!(prepare_launch("https://example.com/", &suppressed, diagnostics).is_err());
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let rows = read_log_events(&path);
         assert_eq!(rows.len(), 5);
         assert!(rows.iter().all(|row| row["event"] == "launch_error"));
         assert_eq!(rows[0]["strategy"], "suppress");
@@ -1382,11 +1335,7 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
 
         assert_eq!(outcomes, [Some(BROWSER_IS_GRINCH); 3]);
-        let log = std::fs::read_to_string(log_path).unwrap();
-        let events: Vec<serde_json::Value> = log
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let events = read_log_events(&log_path);
         assert_eq!(events.len(), 3);
         assert!(events.iter().all(|event| event["event"] == "launch_error"));
         assert_eq!(events[2]["strategy"], "launch_new_instance");

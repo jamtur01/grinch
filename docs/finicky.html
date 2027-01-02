@@ -145,10 +145,15 @@
     inside a matcher or <code>open</code> function, the rule is skipped and a
     <code>runtime_js_error</code> event is logged.</p>
 
-  <h3 id="window-title"><a class="self" href="#window-title"><code>windowTitle</code> needs Accessibility permission</a></h3>
-  <p>Grinch asks for Accessibility permission when it launches. Until you grant
-    it, <code>opener.windowTitle</code> is <code>""</code> and rules that depend
-    on it don't match.</p>
+  <h3 id="window-title"><a class="self" href="#window-title">
+    <code>windowTitle</code> needs permission</a></h3>
+  <p>Matching <code>opener.bundleId</code>, <code>opener.name</code>, or
+    <code>opener.path</code> works without permission. If you match a Slack
+    workspace by title, grant Grinch
+    <a href="config.html#window-title">window title access</a> to Slack.
+    Without access, <code>opener.windowTitle</code> returns <code>""</code>.
+    On macOS 27.3 or later, look for <strong>System &amp; App Protection
+    Override</strong> in Privacy &amp; Security.</p>
 </section>
 
 <section id="finicky-namespace" aria-labelledby="finicky-namespace-title">

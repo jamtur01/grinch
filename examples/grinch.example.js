@@ -318,7 +318,9 @@ module.exports = {
       open: browsers.work,
     },
 
-    // ctx.opener.windowTitle (lazy — needs Accessibility permission).
+    // Matching Slack by bundle ID needs no permission. Reading its workspace
+    // title needs access to Slack. Without it, the title is "" and this rule
+    // doesn't match. See https://jamtur01.github.io/grinch/config.html#window-title.
     {
       match: (url, ctx) =>
         ctx.opener?.bundleId === "com.tinyspeck.slackmacgap" &&

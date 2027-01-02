@@ -4,11 +4,10 @@
 // `(url, ctx)` functions, which are the explicit slow path.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 use block2::RcBlock;
 use objc2::Message;
@@ -37,12 +36,6 @@ pub(crate) use logging::*;
 pub(crate) use rewrite::*;
 pub(crate) use spec::*;
 pub(crate) use urlparse::*;
-
-/// PID of the current resolve()'s opener. Read by the __grinchFetchWindowTitle
-/// block when user code accesses opener.windowTitle. Set on the main thread
-/// at the start of each resolve(); the runtime is single-threaded (Apple Event
-/// dispatch happens only on the main thread), so a plain atomic suffices.
-static CURRENT_OPENER_PID: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Debug)]
 pub struct BrowserSpec {
@@ -461,9 +454,7 @@ pub(crate) struct RewriteRule {
 /// `RefCell` and `Rc` for cheap interior mutability and refcount bumps
 /// (see `default_browser`, `Rule.target`). The engine is only ever
 /// exercised on the main run loop (Apple Event dispatch is main-thread-only
-/// on macOS), and `CURRENT_OPENER_PID` likewise assumes a single in-flight
-/// resolve. Don't try to call `.resolve()` from a background thread — it'll
-/// fail to compile.
+/// on macOS).
 /// What `defaultBrowser` resolves to.
 ///
 /// - `Static` = parsed at config load to a concrete spec (the common case).
@@ -487,6 +478,7 @@ pub struct Engine {
     /// JSContext owns every JSValue we still hold after compilation (user
     /// predicate functions, prelude helpers). Must outlive them.
     ctx: Retained<JSContext>,
+    window_title_source: Rc<Cell<WindowTitleSource>>,
     checks: crate::loader::KeyCheckers,
     /// Cached `__grinchRewriteResult` JS function for normalising user
     /// rewrite return values to a string href or null.
@@ -519,8 +511,7 @@ pub struct Engine {
     /// Parsed `options` block — the few keys Grinch actually acts on.
     options: OptionsConfig,
     /// App-owned diagnostic log shared by every engine created during this
-    /// process. Resolve events remain gated by `options.logRequests`; config
-    /// and runtime-JavaScript errors are recorded independently.
+    /// process. Only resolve events are gated by `options.logRequests`.
     diagnostics: Rc<DiagnosticLog>,
     /// Cached JSValue strings for opener fields (bundleId / name / path).
     /// Most clicks come from the same handful of openers (Mail, Slack,
@@ -608,7 +599,7 @@ impl Engine {
         let make_ctx_helper = require_global(&ctx, "__grinchMakeCtx")?;
         let url_ctor = require_global(&ctx, "URL")?;
 
-        install_window_title_callback(&ctx);
+        let window_title_source = install_window_title_callback(&ctx, frontmost_window_title);
 
         // options block — Finicky-compat. Accept all five v4 keys without
         // erroring so configs ported across don't have to delete them.
@@ -727,6 +718,7 @@ impl Engine {
             rewrites,
             rules,
             ctx,
+            window_title_source,
             checks,
             rewrite_result_helper,
             make_ctx_helper,
@@ -831,7 +823,12 @@ impl Engine {
         opener: &Opener,
         modifiers: ModifierFlags,
     ) -> Resolution<'u> {
+        self.window_title_source
+            .set(WindowTitleSource::Opener(opener.pid));
         let res = self.resolve_inner(url_string, opener, modifiers);
+        if let WindowTitleSource::Denied = self.window_title_source.get() {
+            self.diagnostics.record_window_title_denial(opener);
+        }
         if self.options.log_requests {
             self.write_log_entry(url_string, opener, modifiers, &res);
         }
@@ -872,11 +869,6 @@ impl Engine {
         opener: &Opener,
         modifiers: ModifierFlags,
     ) -> Resolution<'u> {
-        // Stash the opener's PID so the __grinchFetchWindowTitle block can find
-        // the right process if user code accesses opener.windowTitle. Cheap
-        // unconditional write; the AX call only fires on JS access.
-        CURRENT_OPENER_PID.store(opener.pid, Ordering::Relaxed);
-
         // Borrow until a rewrite fires; then own. Saves one heap allocation
         // on every resolve that doesn't rewrite the URL.
         let mut current: Cow<'u, str> = Cow::Borrowed(url_string);

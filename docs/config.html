@@ -497,7 +497,9 @@ module.exports = {
       config set.</dd>
     <dt><code>logRequests: true</code></dt>
     <dd>Add a <code>resolve</code> event for every routed URL to the
-      <a href="troubleshooting.html#diagnostic-log">diagnostic log</a>.</dd>
+      <a href="troubleshooting.html#diagnostic-log">diagnostic log</a>.
+      Grinch logs denied reads of <code>ctx.opener.windowTitle</code> even
+      when request logging is off.</dd>
     <dt><code>logRotateBytes: &lt;n&gt;</code>, <code>logRotateDays: &lt;n&gt;</code></dt>
     <dd>Cap the diagnostic log's growth. Rotation renames the current file to
       <code>&lt;original-name&gt;.log.&lt;iso-timestamp&gt;</code> and starts an

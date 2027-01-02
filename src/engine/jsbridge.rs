@@ -2,11 +2,8 @@
 // `use super::*;` pulls in the shared types, std imports, and the sibling
 // modules' items that `engine` re-exports via `pub(crate) use`.
 use super::*;
+use objc2_application_services::AXError;
 
-/// Install a block as `__grinchFetchWindowTitle` on the JSContext. The block
-/// reads CURRENT_OPENER_PID (set by resolve()) and calls into the AX API.
-/// Lazy: the JS getter on opener.windowTitle only invokes this when user code
-/// reads it, so configs that don't touch windowTitle pay nothing.
 /// Install five `__grinchConsole*` blocks that the prelude wires up to
 /// `console.log/warn/error/info/debug`. Each block takes a single
 /// already-formatted string (the prelude joins varargs JS-side) and prints
@@ -148,18 +145,46 @@ unsafe impl block2::ManualBlockEncoding for OneStringArgIdReturnEncoding {
     };
 }
 
-pub(crate) fn install_window_title_callback(ctx: &JSContext) {
-    // Block return follows ARC's id-returning convention: autoreleased, not
-    // +1 retained. JSC's Obj-C bridge calls objc_retainAutoreleasedReturnValue
-    // on the result; pairing an autorelease here means the retain counts
-    // balance. Returning Retained::into_raw (a +1 pointer) leaks the NSString
-    // every time user code reads opener.windowTitle.
-    let block = RcBlock::with_encoding::<_, _, _, ZeroArgIdReturnEncoding>(|| -> *mut NSString {
-        let pid = CURRENT_OPENER_PID.load(Ordering::Relaxed);
-        let title = frontmost_window_title(pid);
-        Retained::autorelease_return(NSString::from_str(&title))
+fn install_zero_arg_string(ctx: &JSContext, key: &str, body: impl Fn() -> String + 'static) {
+    // JavaScriptCore expects an autoreleased return value. A retained NSString
+    // would leak on every call to the getter.
+    let block =
+        RcBlock::with_encoding::<_, _, _, ZeroArgIdReturnEncoding>(move || -> *mut NSString {
+            Retained::autorelease_return(NSString::from_str(&body()))
+        });
+    install_block(ctx, key, &block);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WindowTitleSource {
+    Opener(i32),
+    Denied,
+}
+
+/// Share only the current lookup with the JS getter. A denial lasts for one URL.
+pub(super) fn install_window_title_callback(
+    ctx: &JSContext,
+    read: impl Fn(i32) -> Result<String, AXError> + 'static,
+) -> Rc<Cell<WindowTitleSource>> {
+    let source = Rc::new(Cell::new(WindowTitleSource::Opener(0)));
+    let current = Rc::clone(&source);
+    install_zero_arg_string(ctx, "__grinchFetchWindowTitle", move || {
+        let WindowTitleSource::Opener(pid) = current.get() else {
+            return String::new();
+        };
+        if pid == 0 {
+            return String::new();
+        }
+        match read(pid) {
+            Ok(title) => title,
+            Err(AXError::APIDisabled) => {
+                current.set(WindowTitleSource::Denied);
+                String::new()
+            }
+            Err(_) => String::new(),
+        }
     });
-    install_block(ctx, "__grinchFetchWindowTitle", &block);
+    source
 }
 
 /// Install Rust-side bridges for the `finicky.*` helpers that need access
@@ -172,14 +197,6 @@ pub(crate) fn install_window_title_callback(ctx: &JSContext) {
 /// "1"/"0" for the boolean. Returning NSDictionary directly would mean
 /// constructing one Rust-side, which is more code than this is worth.
 pub(crate) fn install_finicky_callbacks(ctx: &JSContext) {
-    fn install_zero_arg_string(ctx: &JSContext, key: &str, body: impl Fn() -> String + 'static) {
-        let block =
-            RcBlock::with_encoding::<_, _, _, ZeroArgIdReturnEncoding>(move || -> *mut NSString {
-                Retained::autorelease_return(NSString::from_str(&body()))
-            });
-        install_block(ctx, key, &block);
-    }
-
     fn install_one_arg_string(ctx: &JSContext, key: &str, body: impl Fn(&str) -> String + 'static) {
         let block = RcBlock::with_encoding::<_, _, _, OneStringArgIdReturnEncoding>(
             move |arg: *mut NSString| -> *mut NSString {

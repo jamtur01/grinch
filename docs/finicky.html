@@ -147,8 +147,11 @@
 
   <h3 id="window-title"><a class="self" href="#window-title">
     <code>windowTitle</code> needs permission</a></h3>
-  <p>Without <a href="config.html#window-title">window title access</a> for
-    the source app, <code>opener.windowTitle</code> returns <code>""</code>.
+  <p>Matching <code>opener.bundleId</code>, <code>opener.name</code>, or
+    <code>opener.path</code> works without permission. If you match a Slack
+    workspace by title, grant Grinch
+    <a href="config.html#window-title">window title access</a> to Slack.
+    Without access, <code>opener.windowTitle</code> returns <code>""</code>.
     On macOS 27.3 or later, look for <strong>System &amp; App Protection
     Override</strong> in Privacy &amp; Security.</p>
 </section>

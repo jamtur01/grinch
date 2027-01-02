@@ -59,6 +59,7 @@
       <li><a href="#browser-targets">Browser targets</a></li>
       <li><a href="#rewrites">URL rewrites</a></li>
       <li><a href="#ctx">The <code>ctx</code> object</a></li>
+      <li><a href="#window-title">Window title access</a></li>
       <li><a href="#globals">Globals</a></li>
       <li><a href="#options">Options</a></li>
     </ul>
@@ -413,10 +414,26 @@ module.exports = {
     chaining (<code>ctx.opener?.bundleId</code>) in functions that read it. This
     matches Finicky v4's <code>options.opener</code>.</p>
   <h3 id="window-title"><a class="self" href="#window-title">Window title access</a></h3>
-  <p>Grinch reads the title of the source app's focused window only when a
-    rule uses <code>ctx.opener.windowTitle</code>. Without permission, the
-    title is <code>""</code>. Rules that use the app's bundle ID, name, or
-    path still work.</p>
+  <p>Grant Grinch access to the source app if a matcher, rewrite, or browser
+    function reads <code>ctx.opener.windowTitle</code>. This property returns
+    the title of that app's focused window. You can leave access off if you only
+    route by URL, modifier keys, or the source app's bundle ID, name, or path.</p>
+  <p>For example, to open every link from Slack in Safari, match the app
+    with <code>from()</code>. This works without window title access.</p>
+<pre><code>{ match: from("com.tinyspeck.slackmacgap"), open: "Safari" },</code></pre>
+  <p>To send links from one Slack workspace to a different browser profile,
+    put the more specific rule first. Replace <code>Acme</code> with text
+    from your Slack window title and <code>Work</code> with your Chrome profile.</p>
+<pre><code>{
+  match: (url, ctx) =&gt;
+    ctx.opener?.bundleId === "com.tinyspeck.slackmacgap" &amp;&amp;
+    ctx.opener.windowTitle.includes("Acme"),
+  open: { name: "Google Chrome", profile: "Work" },
+},
+{ match: from("com.tinyspeck.slackmacgap"), open: "Safari" },</code></pre>
+  <p>Checking the bundle ID first limits the title read to Slack. If Grinch
+    can't read the title, <code>windowTitle</code> returns <code>""</code>.
+    The workspace rule then fails to match and the next rule opens the link in Safari.</p>
   <p>Grinch checks for access at launch and requests it if needed. If macOS
     skips the prompt, you can grant access manually in <strong>System
     Settings → Privacy &amp; Security</strong>.</p>
@@ -432,7 +449,8 @@ module.exports = {
     links by Slack workspace. <a href="https://support.apple.com/en-us/149699">Apple's
     guide to app permissions</a> explains <strong>Ask First</strong> and
     <strong>At Any Time</strong>.</p>
-  <p>After granting access, click the link again to try the rule.</p>
+  <p>After granting access, click a link in the source app to test the rule.
+    <code>Grinch --test</code> has no source window to read.</p>
 </section>
 
 <section id="globals" aria-labelledby="globals-title">

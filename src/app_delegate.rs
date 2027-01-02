@@ -348,10 +348,8 @@ define_class!(
 
             if !ensure_accessibility_permission() {
                 eprintln!(
-                    "grinch: Accessibility permission not granted yet. \
-                     Rules that read opener.windowTitle (e.g. routing by Slack \
-                     workspace) will silently no-op until you allow Grinch.app \
-                     in System Settings → Privacy & Security → Accessibility."
+                    "grinch: window title access may be limited. If a rule fails to match, \
+                     choose Open Diagnostic Log to check for denied title reads."
                 );
             }
         }

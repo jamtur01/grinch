@@ -215,7 +215,7 @@ rules:  1</span></code></pre>
   <p>Grinch writes one diagnostic log per launch, at:</p>
 <pre><code>~/Library/Logs/Grinch/Grinch_&lt;timestamp&gt;.log</code></pre>
   <p>It always records config warnings and load errors, JavaScript exceptions at runtime,
-    profile errors, and launch failures. <code>logRequests</code> adds a
+    denied window title reads, profile errors, and launch failures. <code>logRequests</code> adds a
     <code>resolve</code> event for each routed link. The file is created on the
     first event or when you choose <strong>Open Diagnostic Log</strong>.</p>
   <p class="note"><strong>Logs can contain complete URLs</strong>, including
@@ -277,7 +277,8 @@ rules:  1</span></code></pre>
     <dd>Local date and time with UTC offset; <code>ts</code> is Unix seconds.</dd>
     <dt><code>event</code></dt>
     <dd><code>resolve</code>, <code>config_warning</code>, <code>config_error</code>, <code>runtime_js_error</code>,
-      <code>profile_error</code>, or <code>launch_error</code>.</dd>
+      <code>window_title_access_denied</code>, <code>profile_error</code>, or
+      <code>launch_error</code>.</dd>
     <dt><code>rewritten</code></dt>
     <dd>True when <code>final</code> differs from <code>url</code>. A suppressed
       URL also becomes <code>about:blank</code> and has <code>rewritten: true</code>.</dd>
@@ -309,6 +310,18 @@ rules:  1</span></code></pre>
 <pre><code>2026-05-11T12:57:25-0400  config_error
   message: SyntaxError (line 4)
   path: /Users/alex/.grinch.js</code></pre>
+
+  <details>
+    <summary>Window title access denied</summary>
+    <p>If macOS blocks a config from reading <code>ctx.opener.windowTitle</code>,
+      Grinch logs one <code>window_title_access_denied</code> event for that link.
+      The event identifies the source app in <code>opener</code> and explains how
+      to grant access in <code>message</code>. It omits the URL and window title.</p>
+    <p>The config receives an empty string, so a workspace rule may fail to match.
+      On macOS 27.3 or later, open <strong>System Settings → Privacy &amp; Security →
+      System &amp; App Protection Override</strong> and allow Grinch to access the
+      source app, such as Slack. Try the link again after granting access.</p>
+  </details>
 
   <details>
     <summary>Profile errors</summary>

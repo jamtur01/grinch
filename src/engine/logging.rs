@@ -35,8 +35,7 @@ pub struct OptionsConfig {
     /// on every config load.
     pub check_for_updates: Option<bool>,
     /// Whether to add resolve events to the app's diagnostic log.
-    /// Config-load and runtime-JavaScript errors are recorded regardless;
-    /// this flag preserves Finicky's opt-in request-logging semantics.
+    /// Errors are recorded regardless of this flag.
     pub log_requests: bool,
     /// Output format for diagnostic events; defaults to JSON.
     pub(crate) log_format: LogFormat,
@@ -202,6 +201,35 @@ impl DiagnosticLog {
             "event": "runtime_js_error",
             "ts": now_unix_f64(),
             "path": path,
+            "message": message,
+        }));
+    }
+
+    #[cold]
+    pub(super) fn record_window_title_denial(&self, opener: &Opener) {
+        let setting = if objc2::available!(macos = 27.3) {
+            "System & App Protection Override"
+        } else {
+            "Accessibility or Device Control and Data Access"
+        };
+        let message = format!(
+            "macOS denied access to the source app's window title. \
+             ctx.opener.windowTitle returned an empty string. In System Settings → \
+             Privacy & Security → {setting}, allow Grinch to access the source app, \
+             then try the link again."
+        );
+        eprintln!(
+            "grinch: {} (pid {}): {message}",
+            opener.bundle_id, opener.pid
+        );
+        self.write_event(serde_json::json!({
+            "event": "window_title_access_denied",
+            "ts": now_unix_f64(),
+            "opener": {
+                "bundleId": opener.bundle_id,
+                "name": opener.name,
+                "pid": opener.pid,
+            },
             "message": message,
         }));
     }

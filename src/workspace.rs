@@ -615,15 +615,8 @@ pub fn frontmost_opener_id() -> Opener {
         .unwrap_or_default()
 }
 
-/// Check whether Grinch.app has been granted Accessibility permission, and
-/// if not, ask the system to show its standard prompt to the user. Returns
-/// the trusted state at the time of the call (which is unaffected by the
-/// prompt — granting takes effect only after the user enables it in System
-/// Settings, and Grinch sees the change only on its next AX call).
-///
-/// Safe to call at every launch. The OS only shows the prompt the first
-/// time per app per session; subsequent calls with the prompt option are
-/// no-ops if the user has already been asked. Granting is persistent.
+/// Request the native Accessibility prompt if needed and return the current trust state.
+/// macOS can suppress the prompt or grant access to selected apps only.
 pub fn ensure_accessibility_permission() -> bool {
     if unsafe { AXIsProcessTrusted() } {
         return true;
@@ -648,15 +641,8 @@ pub fn ensure_accessibility_permission() -> bool {
 }
 
 /// Fetch the focused window title for a given pid via the Accessibility API.
-/// Returns an empty string on any failure (no permission, app dead, no window).
-/// First failure with permission-denied semantics emits a one-time stderr hint.
-pub fn frontmost_window_title(pid: i32) -> String {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-
-    if pid == 0 {
-        return String::new();
-    }
-
+/// Preserve errors from both attributes so callers can distinguish denied access.
+pub fn frontmost_window_title(pid: i32) -> Result<String, AXError> {
     // SAFETY: AXUIElement::new_application is documented to handle invalid
     // pids by returning a valid element that fails subsequent calls.
     let app = unsafe { AXUIElement::new_application(pid) };
@@ -664,41 +650,20 @@ pub fn frontmost_window_title(pid: i32) -> String {
     let focused_attr = CFString::from_str("AXFocusedWindow");
     let title_attr = CFString::from_str("AXTitle");
 
-    let window = match copy_attribute(&app, &focused_attr) {
-        Ok(v) => v,
-        Err(err) => {
-            if (err == AXError::APIDisabled || err == AXError::NotImplemented)
-                && !WARNED.swap(true, Ordering::Relaxed)
-            {
-                eprintln!(
-                    "grinch: opener.windowTitle requires Accessibility permission. \
-                     Grant it in System Settings → Privacy & Security → Accessibility, \
-                     then add Grinch.app to the list."
-                );
-            }
-            return String::new();
-        }
-    };
+    let window = copy_attribute(&app, &focused_attr)?;
 
     // AXFocusedWindow is documented to return an AXUIElement, but a misbehaving
     // app's AX implementation can hand us back any CFType. Downcast checks
-    // CFGetTypeID first; on mismatch we return "" rather than transmuting and
-    // walking off into UB.
-    let Ok(window_ax) = window.downcast::<AXUIElement>() else {
-        return String::new();
-    };
-
-    let title = match copy_attribute(&window_ax, &title_attr) {
-        Ok(v) => v,
-        Err(_) => return String::new(),
-    };
+    // CFGetTypeID before treating the value as a window.
+    let window_ax = window
+        .downcast::<AXUIElement>()
+        .map_err(|_| AXError::Failure)?;
+    let title = copy_attribute(&window_ax, &title_attr)?;
 
     // Same defensive downcast for AXTitle. Some apps return localized
     // CFAttributedString; we only handle plain CFString.
-    let Ok(cf_str) = title.downcast::<CFString>() else {
-        return String::new();
-    };
-    cf_str.to_string()
+    let cf_str = title.downcast::<CFString>().map_err(|_| AXError::Failure)?;
+    Ok(cf_str.to_string())
 }
 
 /// Wrapper around AXUIElementCopyAttributeValue that returns Result.

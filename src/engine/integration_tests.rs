@@ -96,7 +96,7 @@ fn try_build_engine_with_diagnostics(
 }
 
 /// Synthetic opener for tests. `pid = 0` short-circuits any AX/IPC
-/// lookups (see `frontmost_window_title`) so tests stay hermetic.
+/// lookups in the window title getter so tests stay hermetic.
 fn opener(bundle_id: &str, name: &str) -> Opener {
     Opener {
         bundle_id: bundle_id.to_string(),
@@ -4264,6 +4264,57 @@ fn fetch_window_title_bridge_is_a_function() {
             };"#,
     );
     assert_eq!(resolve(&e, "https://x/").0, "t:function");
+}
+
+#[test]
+fn window_title_denial_is_logged_once_per_link_and_retried() {
+    use objc2_application_services::AXError;
+
+    let mut engine = build_engine(
+        r#"module.exports = {
+            default: "com.apple.Safari",
+            rules: [{
+                match: (url, ctx) => url.hostname === "title.example" &&
+                    ctx.opener.windowTitle === "Work",
+                open: "com.google.Chrome",
+            }, {
+                match: (url, ctx) => url.hostname === "title.example" &&
+                    ctx.opener.windowTitle === "",
+                open: "com.apple.mail",
+            }],
+        };"#,
+    );
+    let path = engine.diagnostics().ensure_file().unwrap();
+    let granted = Rc::new(Cell::new(false));
+    let access = Rc::clone(&granted);
+    engine.window_title_source = install_window_title_callback(&engine.ctx, move |pid| match pid {
+        12 => Err(AXError::NotImplemented),
+        13 => Err(AXError::NoValue),
+        11 if access.get() => Ok("Work".into()),
+        _ => Err(AXError::APIDisabled),
+    });
+    let route = |pid, url| {
+        let mut app = opener("org.example.chat", "Chat");
+        app.pid = pid;
+        resolve_with(&engine, url, &app, ModifierFlags::default()).0
+    };
+    let link = "https://title.example/private";
+    assert_eq!(route(11, "https://ordinary.example/"), "com.apple.Safari");
+    for pid in [0, 12, 13] {
+        assert_eq!(route(pid, link), "com.apple.mail");
+    }
+    assert!(read_log_events(&path).is_empty());
+    assert_eq!(route(11, link), "com.apple.mail");
+    let events = read_log_events(&path);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "window_title_access_denied");
+    assert_eq!(events[0]["opener"]["bundleId"], "org.example.chat");
+    assert!(!events[0].to_string().contains(link));
+    assert_eq!(route(11, link), "com.apple.mail");
+    assert_eq!(read_log_events(&path).len(), 2);
+    granted.set(true);
+    assert_eq!(route(11, link), "com.google.Chrome");
+    assert_eq!(read_log_events(&path).len(), 2);
 }
 
 #[test]

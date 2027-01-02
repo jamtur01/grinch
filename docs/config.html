@@ -395,7 +395,7 @@ module.exports = {
     bundleId: "com.microsoft.Outlook",
     name: "Microsoft Outlook",
     path: "/Applications/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook",
-    windowTitle: "...",          <span class="c">// lazy: requires Accessibility permission</span>
+    windowTitle: "...",          <span class="c">// read on demand, requires permission</span>
   },
   modifiers: {
     shift: false, option: false, command: false, control: false,
@@ -412,12 +412,27 @@ module.exports = {
     <code>null</code>. Guard with <code>if (ctx.opener) { … }</code> or optional
     chaining (<code>ctx.opener?.bundleId</code>) in functions that read it. This
     matches Finicky v4's <code>options.opener</code>.</p>
-  <p><code>opener.windowTitle</code> is read only when a rule uses it. The first
-    read fetches the focused window title through the Accessibility API, which
-    takes about 5 ms. Configs that never read <code>windowTitle</code> pay
-    nothing. Grinch asks for Accessibility permission when it launches; until
-    you grant it in <strong>System Settings → Privacy &amp; Security →
-    Accessibility</strong>, <code>windowTitle</code> is <code>""</code>.</p>
+  <h3 id="window-title"><a class="self" href="#window-title">Window title access</a></h3>
+  <p>Grinch reads the title of the source app's focused window only when a
+    rule uses <code>ctx.opener.windowTitle</code>. Without permission, the
+    title is <code>""</code>. Rules that use the app's bundle ID, name, or
+    path still work.</p>
+  <p>Grinch checks for access at launch and requests it if needed. If macOS
+    skips the prompt, you can grant access manually in <strong>System
+    Settings → Privacy &amp; Security</strong>.</p>
+  <p>In macOS 27.3, Apple <a href="https://support.apple.com/en-us/148830">renamed
+    the Accessibility setting</a> to <strong>System &amp; App Protection
+    Override</strong> for apps like Grinch that don't have Apple's entitlement
+    to provide assistive technologies. On earlier versions, look for
+    <strong>Device Control and Data Access</strong> or <strong>Accessibility</strong>.</p>
+  <p>On macOS 27.3 or later, open <strong>System &amp; App Protection Override</strong>
+    and select <strong>Grinch</strong>. If Grinch is missing, click <strong>+</strong>
+    to add it. Select <strong>Choose Apps</strong> and allow only the apps whose
+    titles your rules read. For example, select <strong>Slack</strong> to route
+    links by Slack workspace. <a href="https://support.apple.com/en-us/149699">Apple's
+    guide to app permissions</a> explains <strong>Ask First</strong> and
+    <strong>At Any Time</strong>.</p>
+  <p>After granting access, click the link again to try the rule.</p>
 </section>
 
 <section id="globals" aria-labelledby="globals-title">
